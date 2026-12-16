@@ -1,5 +1,6 @@
 // LocalStorage (settings, scripts, grammar progress, survey) + IndexedDB (audio recordings & mock exam sessions)
 
+import { DEPRECATED_MODEL_MIGRATIONS } from './openrouter'
 import type {
   AppSettings,
   BackgroundSurveyData,
@@ -19,8 +20,8 @@ const KEYS = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   openRouterApiKey: '',
-  llmModel: 'google/gemini-2.5-flash',
-  sttModel: 'google/gemini-2.5-flash',
+  llmModel: 'google/gemini-3.8-flash',
+  sttModel: 'google/gemini-3.8-flash',
   sttEngine: 'openrouter',
   ttsVoiceName: '',
   ttsRate: 0.96,
@@ -42,7 +43,21 @@ export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(KEYS.SETTINGS)
     if (!raw) return { ...DEFAULT_SETTINGS }
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) }
+    const merged: AppSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) }
+    // Auto-migrate deprecated OpenRouter model IDs to current live equivalents
+    let migrated = false
+    if (DEPRECATED_MODEL_MIGRATIONS[merged.llmModel]) {
+      merged.llmModel = DEPRECATED_MODEL_MIGRATIONS[merged.llmModel]
+      migrated = true
+    }
+    if (DEPRECATED_MODEL_MIGRATIONS[merged.sttModel]) {
+      merged.sttModel = DEPRECATED_MODEL_MIGRATIONS[merged.sttModel]
+      migrated = true
+    }
+    if (migrated) {
+      localStorage.setItem(KEYS.SETTINGS, JSON.stringify(merged))
+    }
+    return merged
   } catch {
     return { ...DEFAULT_SETTINGS }
   }

@@ -1,12 +1,14 @@
 import React from 'react'
 import {
   BookOpen,
+  Download,
   GraduationCap,
   KeyRound,
   LayoutDashboard,
   Mic,
   Settings,
   SpellCheck,
+  WifiOff,
 } from 'lucide-react'
 import type { NavTab, TargetGrade } from '../../types'
 
@@ -17,19 +19,23 @@ interface SidebarProps {
   targetGrade: TargetGrade
   examCount: number
   scriptCount: number
+  showInstallButton: boolean
+  isOffline: boolean
+  onInstallClick: () => void
 }
 
 const NAV_ITEMS: Array<{
   id: NavTab
   label: string
+  mobileLabel: string
   subLabel: string
   icon: React.FC<{ className?: string }>
 }> = [
-  { id: 'dashboard', label: '대시보드', subLabel: '학습 현황 & 리포트', icon: LayoutDashboard },
-  { id: 'exam', label: '실전 모의시험', subLabel: '실제 OPIc UI · 채점', icon: Mic },
-  { id: 'scripts', label: '스크립트 스튜디오', subLabel: '맞춤 생성 · 쉐도잉', icon: BookOpen },
-  { id: 'grammar', label: '문법 집중 훈련', subLabel: '5대 취약 문법 드릴', icon: SpellCheck },
-  { id: 'settings', label: '설정 (BYOK / TTS)', subLabel: 'OpenRouter · 음성', icon: Settings },
+  { id: 'dashboard', label: '대시보드', mobileLabel: '홈', subLabel: '학습 현황 & 리포트', icon: LayoutDashboard },
+  { id: 'exam', label: '실전 모의시험', mobileLabel: '모의시험', subLabel: '실제 OPIc UI · 채점', icon: Mic },
+  { id: 'scripts', label: '스크립트 스튜디오', mobileLabel: '스크립트', subLabel: '맞춤 생성 · 쉐도잉', icon: BookOpen },
+  { id: 'grammar', label: '문법 집중 훈련', mobileLabel: '문법훈련', subLabel: '5대 취약 문법 드릴', icon: SpellCheck },
+  { id: 'settings', label: '설정 (BYOK / TTS)', mobileLabel: '설정', subLabel: 'OpenRouter · 음성', icon: Settings },
 ]
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -39,6 +45,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   targetGrade,
   examCount,
   scriptCount,
+  showInstallButton,
+  isOffline,
+  onInstallClick,
 }) => {
   return (
     <>
@@ -97,6 +106,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Bottom Status Card */}
         <div className="border-t border-slate-100 p-4 space-y-2.5">
+          {showInstallButton && (
+            <button
+              type="button"
+              onClick={onInstallClick}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-slate-800 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5 text-orange-400" />
+              <span>앱으로 설치 (PWA)</span>
+            </button>
+          )}
+
+          {isOffline && (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+              <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              <span>오프라인 모드</span>
+            </div>
+          )}
+
           <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs">
             <span className="text-slate-500">목표 등급</span>
             <span className="rounded-md bg-orange-100 px-2 py-0.5 font-extrabold text-orange-700">
@@ -122,28 +149,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </aside>
 
       {/* Mobile Top Nav */}
-      <header className="flex flex-col border-b border-slate-200 bg-white lg:hidden">
-        <div className="flex items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#F26522] to-orange-600 text-white">
+      <header className="sticky top-0 z-30 flex flex-col border-b border-slate-200 bg-white/95 backdrop-blur-xs pt-[env(safe-area-inset-top)] lg:hidden">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#F26522] to-orange-600 text-white">
               <GraduationCap className="h-4.5 w-4.5" />
             </div>
-            <span className="text-base font-extrabold text-slate-900">SpeakDrill</span>
+            <span className="truncate text-base font-extrabold text-slate-900">SpeakDrill</span>
           </div>
-          <button
-            type="button"
-            onClick={() => onSelectTab('settings')}
-            className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-              hasApiKey
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                : 'bg-amber-50 text-amber-700 border border-amber-200'
-            }`}
-          >
-            <KeyRound className="h-3 w-3" />
-            {hasApiKey ? 'BYOK OK' : '키 설정'}
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {showInstallButton && (
+              <button
+                type="button"
+                onClick={onInstallClick}
+                className="flex items-center gap-1 rounded-full bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+              >
+                <Download className="h-3 w-3 text-orange-400" />
+                앱 설치
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onSelectTab('settings')}
+              className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                hasApiKey
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border border-amber-200'
+              }`}
+            >
+              <KeyRound className="h-3 w-3 shrink-0" />
+              <span>{hasApiKey ? 'BYOK OK' : '키 설정'}</span>
+            </button>
+          </div>
         </div>
-        <div className="flex overflow-x-auto border-t border-slate-100 px-2">
+        <nav
+          aria-label="모바일 주 메뉴"
+          className="grid grid-cols-5 border-t border-slate-100"
+        >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon
             const active = activeTab === item.id
@@ -152,18 +194,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+                className={`flex min-w-0 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-2 text-[11px] font-semibold transition-colors cursor-pointer sm:flex-row sm:gap-1.5 sm:py-2.5 sm:text-xs ${
                   active
-                    ? 'border-[#F26522] text-[#F26522]'
+                    ? 'border-[#F26522] bg-orange-50/40 text-[#F26522]'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                {item.label}
+                <Icon className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                <span className="truncate">{item.mobileLabel}</span>
               </button>
             )
           })}
-        </div>
+        </nav>
       </header>
     </>
   )

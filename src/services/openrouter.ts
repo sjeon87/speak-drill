@@ -5,19 +5,35 @@ import type { AppSettings, OpenRouterModelInfo } from '../types'
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
 
 export const RECOMMENDED_LLM_MODELS = [
-  { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash (추천 · 빠르고 가성비 최고)' },
-  { id: 'google/gemini-2.5-pro', label: 'Gemini 2.5 Pro (정밀 채점·심층 피드백)' },
-  { id: 'openai/gpt-4o-mini', label: 'GPT-4o mini (안정적 · 빠름)' },
-  { id: 'openai/gpt-4o', label: 'GPT-4o (고품질 영어 피드백)' },
-  { id: 'anthropic/claude-sonnet-4', label: 'Claude Sonnet 4 (자연스러운 스크립트·첨삭)' },
+  { id: 'google/gemini-3.8-flash', label: 'Gemini 3.8 Flash (추천 · 최신 고속·가성비 · $0.83/$4.13)' },
+  { id: 'google/gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (초저가 데일리 훈련 · $0.30/$2.50)' },
+  { id: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (밸런스 · 정밀 채점 · $1.50/$7.50)' },
+  { id: 'google/gemini-4-neon', label: 'Gemini 4 Neon (고성능 추론 · 심층 분석 · $3.00/$15.00)' },
+  { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5 (자연스러운 스크립트·첨삭 · $2.00/$10.00)' },
+  { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5 (초경량 고속 · $0.10/$0.50)' },
+  { id: 'openai/gpt-6.2-sol', label: 'GPT-6.2 Sol (OpenAI 최신 밸런스 · $2.00/$10.00)' },
+  { id: 'openai/gpt-6-luna', label: 'GPT-6 Luna (OpenAI 초저가 · $0.10/$0.50)' },
+  { id: 'openai/gpt-6.3-astra', label: 'GPT-6.3 Astra (OpenAI 최상위 · $8.00/$40.00)' },
 ]
 
 export const RECOMMENDED_STT_MODELS = [
-  { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash Audio (추천 · 원음 그대로 전사)' },
-  { id: 'google/gemini-2.0-flash-001', label: 'Gemini 2.0 Flash Audio (초저가·빠름)' },
-  { id: 'openai/gpt-4o-audio-preview', label: 'GPT-4o Audio Preview (고정확도 영어 STT)' },
-  { id: 'openai/gpt-4o-mini-audio-preview', label: 'GPT-4o mini Audio Preview (경량 STT)' },
+  { id: 'google/gemini-3.8-flash', label: 'Gemini 3.8 Flash Audio (추천 · 최신 원음 전사 · $0.83/M)' },
+  { id: 'google/gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite Audio (초저가 원음 전사 · $0.30/M)' },
+  { id: 'openai/gpt-audio-mini', label: 'GPT Audio Mini (OpenAI 경량 음성 전용 · $0.60/M)' },
+  { id: 'openai/gpt-audio', label: 'GPT Audio (OpenAI 고정확도 음성 전용 · $2.50/M)' },
+  { id: 'mistralai/voxtral-small-24b-2507', label: 'Voxtral Small 24B (초저가 음성 인식 특화 · $0.10/M)' },
+  { id: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen Audio (고정밀 전사 · $1.50/M)' },
+  { id: 'google/gemini-4-neon', label: 'Gemini 4 Neon Audio (최상위 멀티모달 전사 · $3.00/M)' },
 ]
+
+export const DEPRECATED_MODEL_MIGRATIONS: Record<string, string> = {
+  'google/gemini-2.5-flash': 'google/gemini-3.8-flash',
+  'google/gemini-2.5-pro': 'google/gemini-4-hydrogen',
+  'google/gemini-2.0-flash-001': 'google/gemini-3.5-flash-lite',
+  'openai/gpt-4o-audio-preview': 'openai/gpt-audio',
+  'openai/gpt-4o-mini-audio-preview': 'openai/gpt-audio-mini',
+  'anthropic/claude-sonnet-4': 'anthropic/claude-sonnet-5.5',
+}
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -270,6 +286,16 @@ export async function transcribeAudioViaOpenRouter(params: {
   return cleaned
 }
 
+export function formatModelPricePerM(pricing?: { prompt?: string; completion?: string }): string {
+  const promptVal = Number(pricing?.prompt ?? NaN)
+  const completionVal = Number(pricing?.completion ?? NaN)
+  if (!Number.isFinite(promptVal) || promptVal < 0) return ''
+  const p = (promptVal * 1_000_000).toFixed(2)
+  if (!Number.isFinite(completionVal) || completionVal < 0) return `$${p}/M`
+  const c = (completionVal * 1_000_000).toFixed(2)
+  return `$${p}/$${c}`
+}
+
 export async function fetchOpenRouterModels(apiKey?: string): Promise<{
   allModels: OpenRouterModelInfo[]
   audioModels: OpenRouterModelInfo[]
@@ -280,16 +306,26 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<{
     throw new OpenRouterError(`OpenRouter 모델 목록 조회 실패 (HTTP ${res.status})`, res.status)
   }
   const json = (await res.json()) as { data?: OpenRouterModelInfo[] }
-  const list = Array.isArray(json.data) ? json.data : []
+  const rawList = Array.isArray(json.data) ? json.data : []
 
-  const audioModels = list.filter((m) => {
+  // Exclude batch-only variants and sort newest first
+  const list = rawList
+    .filter((m) => !m.id.endsWith(':batch') && !m.id.startsWith('~'))
+    .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
+
+  const allModels = list.filter((m) => {
+    const outMods = m.architecture?.output_modalities ?? ['text']
+    return outMods.includes('text')
+  })
+
+  const audioModels = allModels.filter((m) => {
     const mods = m.architecture?.input_modalities ?? []
     const modalityStr = (m.architecture?.modality ?? '').toLowerCase()
-    return mods.includes('audio') || modalityStr.includes('audio')
+    return (mods.includes('audio') || modalityStr.includes('audio')) && !m.id.includes('lyria')
   })
 
   return {
-    allModels: list,
+    allModels,
     audioModels,
   }
 }

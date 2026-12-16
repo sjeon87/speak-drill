@@ -122,6 +122,7 @@ export interface AppSettings {
 export interface OpenRouterModelInfo {
   id: string
   name: string
+  created?: number
   context_length?: number
   pricing?: {
     prompt?: string
