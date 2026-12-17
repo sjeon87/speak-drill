@@ -1,5 +1,6 @@
 // LocalStorage (settings, scripts, grammar progress, survey) + IndexedDB (audio recordings & mock exam sessions)
 
+import { logger } from './logger'
 import { DEPRECATED_MODEL_MIGRATIONS } from './openrouter'
 import type {
   AppSettings,
@@ -55,10 +56,15 @@ export function loadSettings(): AppSettings {
       migrated = true
     }
     if (migrated) {
+      logger.info('Storage', '구버전 모델 ID를 최신 모델로 자동 마이그레이션했습니다.', {
+        llmModel: merged.llmModel,
+        sttModel: merged.sttModel,
+      })
       localStorage.setItem(KEYS.SETTINGS, JSON.stringify(merged))
     }
     return merged
-  } catch {
+  } catch (err) {
+    logger.warn('Storage', '설정 로드 실패 — 기본값 사용', err)
     return { ...DEFAULT_SETTINGS }
   }
 }
@@ -120,7 +126,8 @@ export function loadLastSurvey(): BackgroundSurveyData | null {
     const raw = localStorage.getItem(KEYS.LAST_SURVEY)
     if (!raw) return null
     return JSON.parse(raw) as BackgroundSurveyData
-  } catch {
+  } catch (err) {
+    logger.warn('Storage', '이전 설문 데이터 로드 실패', err)
     return null
   }
 }
@@ -167,8 +174,8 @@ export async function saveAudioBlob(id: string, blob: Blob): Promise<void> {
       tx.onerror = () => reject(tx.error)
     })
     db.close()
-  } catch {
-    // Ignore storage quota errors gracefully
+  } catch (err) {
+    logger.warn('Storage', `IndexedDB 오디오 저장 실패 (${id})`, err)
   }
 }
 
@@ -183,7 +190,8 @@ export async function loadAudioBlob(id: string): Promise<Blob | null> {
     })
     db.close()
     return blob
-  } catch {
+  } catch (err) {
+    logger.warn('Storage', `IndexedDB 오디오 로드 실패 (${id})`, err)
     return null
   }
 }
@@ -198,8 +206,8 @@ export async function deleteAudioBlob(id: string): Promise<void> {
       tx.onerror = () => reject(tx.error)
     })
     db.close()
-  } catch {
-    // ignore
+  } catch (err) {
+    logger.warn('Storage', `IndexedDB 오디오 삭제 실패 (${id})`, err)
   }
 }
 
@@ -213,7 +221,8 @@ export async function saveExamSession(session: MockExamSession): Promise<void> {
       tx.onerror = () => reject(tx.error)
     })
     db.close()
-  } catch {
+  } catch (err) {
+    logger.warn('Storage', `IndexedDB 모의시험 저장 실패 — localStorage 대체 저장 (${session.id})`, err)
     // Fallback to localStorage if IDB blocked
     const existing = loadExamsFallback().filter((e) => e.id !== session.id)
     existing.unshift(session)
@@ -241,7 +250,8 @@ export async function loadExamSessions(): Promise<MockExamSession[]> {
     })
     db.close()
     return sessions.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  } catch {
+  } catch (err) {
+    logger.warn('Storage', 'IndexedDB 모의시험 목록 조회 실패 — localStorage 대체 로드', err)
     return loadExamsFallback().sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 }
@@ -282,7 +292,8 @@ export async function clearAllUserData(): Promise<void> {
       tx.onerror = () => reject(tx.error)
     })
     db.close()
-  } catch {
-    // ignore
+    logger.info('Storage', '학습 데이터 전체 초기화 완료')
+  } catch (err) {
+    logger.warn('Storage', '학습 데이터 초기화 중 IndexedDB 정리 실패', err)
   }
 }

@@ -10,9 +10,11 @@ import {
   Mic,
   MicOff,
   RotateCcw,
+  Terminal,
   Volume2,
 } from 'lucide-react'
 import { VoiceRecorder, playCueBeep } from '../../services/audioRecorder'
+import { logger, requestOpenLogViewer } from '../../services/logger'
 import { saveAudioBlob } from '../../services/storage'
 import { ttsService } from '../../services/tts'
 import { BrowserSpeechStt } from '../../services/webSpeechStt'
@@ -145,7 +147,7 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
   }, [clearReplayTimer])
 
   const beginRecording = useCallback(
-    async (token: number, startReplayWindow: boolean) => {
+    async (token: number, startReplayWindow: boolean, questionNumber: number) => {
       if (token !== runTokenRef.current) return
       setMicError(null)
       playCueBeep('start')
@@ -179,6 +181,7 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
           stt.start(undefined, 'en-US')
         }
       } catch (err) {
+        logger.error('Exam', `Q${questionNumber} 녹음 시작 실패`, err)
         if (token === runTokenRef.current) {
           setMicError(
             err instanceof Error
@@ -209,7 +212,7 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
 
       if (token !== runTokenRef.current) return
       // Authentic OPIc rule: Replay window of 5 seconds ONLY opens after 1st playback
-      await beginRecording(token, !isReplay)
+      await beginRecording(token, !isReplay, question.number)
     },
     [
       beginRecording,
@@ -269,8 +272,8 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
         base64Wav = rec.base64Wav
         audioBlobId = `${examId}_${currentQuestion.id}`
         await saveAudioBlob(audioBlobId, rec.wavBlob)
-      } catch {
-        // Fallback if recording stopped empty
+      } catch (err) {
+        logger.warn('Exam', `Q${currentQuestion.number} 녹음 종료/저장 오류 (무음 대체 진행)`, err)
       }
     }
     recorderRef.current = null
@@ -363,6 +366,16 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
             <Clock className="h-3.5 w-3.5 text-[#FF8547]" />
             <span>{formatClock(remainingExamSec)}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={requestOpenLogViewer}
+            title="진단 로그 보기 및 복사"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-600 px-2.5 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer"
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">로그</span>
+          </button>
 
           <button
             type="button"
@@ -672,9 +685,18 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                   {/* Fallback text input ONLY if mic failed */}
                   {micError && (
                     <div className="mt-3 space-y-2">
-                      <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                        <span>{micError}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                          <span>{micError}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={requestOpenLogViewer}
+                          className="shrink-0 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                        >
+                          로그 복사
+                        </button>
                       </div>
                       <textarea
                         rows={3}

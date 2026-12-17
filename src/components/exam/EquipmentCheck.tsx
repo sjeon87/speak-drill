@@ -9,6 +9,7 @@ import {
   AlertTriangle,
 } from 'lucide-react'
 import { VoiceRecorder, playCueBeep } from '../../services/audioRecorder'
+import { logger, requestOpenLogViewer } from '../../services/logger'
 import { ttsService } from '../../services/tts'
 import type { AppSettings } from '../../types'
 import { AvaAvatar } from '../common/AvaAvatar'
@@ -57,7 +58,8 @@ export const EquipmentCheck: React.FC<EquipmentCheckProps> = ({
           setAvaSpeaking(false)
           setAudioTested(true)
         },
-        onError: () => {
+        onError: (err) => {
+          logger.error('TTS', `장비 점검 Ava 음성 재생 실패: ${err}`)
           setAvaSpeaking(false)
         },
       },
@@ -77,6 +79,7 @@ export const EquipmentCheck: React.FC<EquipmentCheckProps> = ({
           setMicTested(true)
         }
       } catch (err) {
+        logger.error('Audio', '장비 점검 마이크 녹음 종료 오류', err)
         setIsRecording(false)
         setMicError(err instanceof Error ? err.message : '녹음 종료 오류')
       }
@@ -92,6 +95,7 @@ export const EquipmentCheck: React.FC<EquipmentCheckProps> = ({
       await recorder.start((lvl) => setMicLevel(lvl))
       setIsRecording(true)
     } catch (err) {
+      logger.error('Audio', '장비 점검 마이크 시작 실패', err)
       setIsRecording(false)
       setMicError(
         err instanceof Error
@@ -226,9 +230,18 @@ export const EquipmentCheck: React.FC<EquipmentCheckProps> = ({
               </button>
 
               {micError && (
-                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{micError}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{micError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={requestOpenLogViewer}
+                    className="shrink-0 rounded-md border border-red-200 bg-white px-2 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100 cursor-pointer"
+                  >
+                    로그 보기
+                  </button>
                 </div>
               )}
 

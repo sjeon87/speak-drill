@@ -1,5 +1,7 @@
 // OS / Browser native Text-to-Speech service (Web Speech API)
 
+import { logger } from './logger'
+
 export interface TtsOptions {
   voiceName?: string
   rate?: number
@@ -147,6 +149,7 @@ class TtsService {
   speak(text: string, options: TtsOptions = {}): Promise<void> {
     return new Promise((resolve) => {
       if (!this.isSupported()) {
+        logger.warn('TTS', 'Web Speech API(speechSynthesis) 미지원 브라우저')
         options.onError?.('이 브라우저는 OS/브라우저 기본 TTS(Web Speech API)를 지원하지 않습니다.')
         options.onEnd?.()
         resolve()
@@ -229,6 +232,13 @@ class TtsService {
             return
           }
           this.clearKeepAlive()
+          logger.error('TTS', `TTS 재생 오류: ${e.error}`, {
+            error: e.error,
+            voiceName: voice?.name ?? '(none)',
+            voiceLang: voice?.lang ?? options.lang ?? 'en-US',
+            chunkIndex: index,
+            chunkTotal: chunks.length,
+          })
           options.onError?.(`TTS 재생 오류: ${e.error}`)
           options.onEnd?.()
           resolve()

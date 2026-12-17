@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { ALL_SCRIPT_TOPICS, QUESTION_TYPE_LABELS } from '../../data/opicQuestions'
 import { VoiceRecorder } from '../../services/audioRecorder'
+import { logger, requestOpenLogViewer } from '../../services/logger'
 import { openRouterChatJson, transcribeAudioViaOpenRouter } from '../../services/openrouter'
 import { buildScriptGenerationMessages } from '../../services/opicPrompts'
 import { ttsService } from '../../services/tts'
@@ -265,6 +266,7 @@ export const ScriptStudio: React.FC<ScriptStudioProps> = ({
       setShadowTranscript(null)
       setShadowScore(null)
     } catch (err) {
+      logger.error('Script', `맞춤 스크립트 생성 실패 (${selectedTopic.topicLabelEn})`, err)
       setGenError(err instanceof Error ? err.message : '스크립트 생성 중 오류가 발생했습니다.')
     } finally {
       setIsGenerating(false)
@@ -326,6 +328,7 @@ export const ScriptStudio: React.FC<ScriptStudioProps> = ({
           })
         }
       } catch (err) {
+        logger.error('Script', '쉐도잉 음성 전사 실패', err)
         setShadowError(err instanceof Error ? err.message : '음성 전사 중 오류가 발생했습니다.')
       } finally {
         setShadowProcessing(false)
@@ -348,6 +351,7 @@ export const ScriptStudio: React.FC<ScriptStudioProps> = ({
       }
       setIsRecShadow(true)
     } catch (err) {
+      logger.error('Script', '쉐도잉 마이크 접근 실패', err)
       setShadowError(
         err instanceof Error ? `마이크 접근 실패: ${err.message}` : '마이크 권한이 필요합니다.',
       )
@@ -553,9 +557,18 @@ export const ScriptStudio: React.FC<ScriptStudioProps> = ({
           </div>
 
           {genError && (
-            <div className="mt-3 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>{genError}</span>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{genError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={requestOpenLogViewer}
+                className="shrink-0 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+              >
+                로그 보기
+              </button>
             </div>
           )}
 
@@ -923,7 +936,16 @@ export const ScriptStudio: React.FC<ScriptStudioProps> = ({
                   )}
 
                   {shadowError && (
-                    <p className="mt-2.5 text-xs text-rose-600">{shadowError}</p>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-600">
+                      <span>{shadowError}</span>
+                      <button
+                        type="button"
+                        onClick={requestOpenLogViewer}
+                        className="shrink-0 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        로그 보기
+                      </button>
+                    </div>
                   )}
 
                   {shadowScore && shadowTranscript && (

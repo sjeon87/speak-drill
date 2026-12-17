@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { logger } from '../services/logger'
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -50,8 +51,14 @@ export function usePwa(): PwaState {
 
   // Online / Offline & Install Prompt Listeners
   useEffect(() => {
-    const onOnline = () => setIsOffline(false)
-    const onOffline = () => setIsOffline(true)
+    const onOnline = () => {
+      setIsOffline(false)
+      logger.info('PWA', '네트워크 온라인 전환')
+    }
+    const onOffline = () => {
+      setIsOffline(true)
+      logger.warn('PWA', '네트워크 오프라인 전환')
+    }
     const onBeforeInstall = (e: Event) => {
       e.preventDefault()
       deferredPromptRef.current = e as BeforeInstallPromptEvent
@@ -61,6 +68,7 @@ export function usePwa(): PwaState {
       deferredPromptRef.current = null
       setCanInstall(false)
       setIsInstalled(true)
+      logger.info('PWA', 'PWA 앱 설치 완료')
     }
 
     window.addEventListener('online', onOnline)
@@ -93,9 +101,11 @@ export function usePwa(): PwaState {
         const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' })
         registrationRef.current = reg
         setSwRegistered(true)
+        logger.info('PWA', 'Service Worker 등록 성공', { scope: reg.scope })
 
         if (reg.waiting && navigator.serviceWorker.controller) {
           setHasUpdate(true)
+          logger.info('PWA', '대기 중인 새 버전 Service Worker 감지')
         }
 
         reg.addEventListener('updatefound', () => {
@@ -104,11 +114,12 @@ export function usePwa(): PwaState {
           installing.addEventListener('statechange', () => {
             if (installing.state === 'installed' && navigator.serviceWorker.controller) {
               setHasUpdate(true)
+              logger.info('PWA', '새 버전 업데이트 준비 완료')
             }
           })
         })
-      } catch {
-        // Ignore SW registration failure on unsupported contexts
+      } catch (err) {
+        logger.warn('PWA', 'Service Worker 등록 실패', err)
       }
     }
 

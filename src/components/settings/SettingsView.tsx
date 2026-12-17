@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -11,12 +13,20 @@ import {
   Search,
   Shield,
   Smartphone,
+  Terminal,
   Trash2,
   User,
   Volume2,
   XCircle,
 } from 'lucide-react'
+import { useDiagnosticLogs } from '../../hooks/useDiagnosticLogs'
 import type { PwaState } from '../../hooks/usePwa'
+import {
+  clearLogs,
+  copyTextToClipboard,
+  formatDiagnosticReport,
+  requestOpenLogViewer,
+} from '../../services/logger'
 import {
   fetchOpenRouterModels,
   formatModelPricePerM,
@@ -55,6 +65,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [modelSearch, setModelSearch] = useState('')
   const [modelFetchError, setModelFetchError] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
+  const [logsCopied, setLogsCopied] = useState(false)
+  const { logs, counts: logCounts } = useDiagnosticLogs()
+  const latestErrorLog = useMemo(
+    () => [...logs].reverse().find((entry) => entry.level === 'error') ?? null,
+    [logs],
+  )
 
   const browserSttAvailable = isBrowserSttSupported()
 
@@ -147,6 +163,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     await onDataCleared()
   }
 
+  const handleQuickCopyLogs = async () => {
+    const ok = await copyTextToClipboard(formatDiagnosticReport(logs))
+    if (ok) {
+      setLogsCopied(true)
+      window.setTimeout(() => setLogsCopied(false), 2200)
+    } else {
+      requestOpenLogViewer()
+    }
+  }
+
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-12">
       <div>
@@ -221,18 +247,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {testResult && (
             <div
-              className={`mt-3 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+              className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
                 testResult.ok
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                   : 'border-rose-200 bg-rose-50 text-rose-800'
               }`}
             >
-              {testResult.ok ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-              ) : (
-                <XCircle className="h-4 w-4 shrink-0" />
+              <div className="flex items-center gap-2">
+                {testResult.ok ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                ) : (
+                  <XCircle className="h-4 w-4 shrink-0" />
+                )}
+                <span>{testResult.message}</span>
+              </div>
+              {!testResult.ok && (
+                <button
+                  type="button"
+                  onClick={requestOpenLogViewer}
+                  className="shrink-0 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                >
+                  로그 보기
+                </button>
               )}
-              <span>{testResult.message}</span>
             </div>
           )}
         </div>
@@ -272,7 +309,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
 
-          {modelFetchError && <p className="text-xs text-rose-600">{modelFetchError}</p>}
+          {modelFetchError && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-rose-600">
+              <span>{modelFetchError}</span>
+              <button
+                type="button"
+                onClick={requestOpenLogViewer}
+                className="shrink-0 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
+              >
+                로그 보기
+              </button>
+            </div>
+          )}
 
           <div className="grid gap-4 md:grid-cols-2">
             {/* LLM Model */}
@@ -656,7 +704,112 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* ===== 5. Local Data Management ===== */}
+      {/* ===== 5. Diagnostic Logs (Troubleshooting & Copy) ===== */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+              <Terminal className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                진단 로그 (문제 해결 · 복사)
+              </h3>
+              <p className="text-xs text-slate-500">
+                API 오류, 마이크 녹음, 음성 재생(TTS), 런타임 오류를 자동 기록합니다. 문제가 생기면 로그를 복사해 전달하세요. (API 키 자동 마스킹)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={requestOpenLogViewer}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              진단 로그 보기
+            </button>
+
+            <button
+              type="button"
+              onClick={handleQuickCopyLogs}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white transition-colors cursor-pointer ${
+                logsCopied
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-[#F26522] hover:bg-orange-600'
+              }`}
+            >
+              {logsCopied ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  로그 복사됨!
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  전체 로그 복사
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={logs.length === 0}
+              onClick={() => clearLogs()}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              비우기
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">
+            전체 {logCounts.total}건
+          </span>
+          <span
+            className={`rounded-full px-2.5 py-1 font-semibold ${
+              logCounts.error > 0
+                ? 'bg-rose-100 text-rose-800'
+                : 'bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            오류 {logCounts.error}건
+          </span>
+          <span
+            className={`rounded-full px-2.5 py-1 font-semibold ${
+              logCounts.warn > 0
+                ? 'bg-amber-100 text-amber-800'
+                : 'bg-slate-100 text-slate-500'
+            }`}
+          >
+            경고 {logCounts.warn}건
+          </span>
+        </div>
+
+        {latestErrorLog && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-2.5 text-xs text-rose-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-rose-700">
+              <span>
+                최근 오류 [{latestErrorLog.category}] ·{' '}
+                {new Date(latestErrorLog.timestamp).toLocaleString('ko-KR')}
+              </span>
+              <button
+                type="button"
+                onClick={requestOpenLogViewer}
+                className="underline hover:text-rose-900 cursor-pointer"
+              >
+                상세 보기
+              </button>
+            </div>
+            <p className="mt-1 break-words font-medium">{latestErrorLog.message}</p>
+          </div>
+        )}
+      </section>
+
+      {/* ===== 6. Local Data Management ===== */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

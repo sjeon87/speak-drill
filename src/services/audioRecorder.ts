@@ -1,6 +1,8 @@
 // Browser microphone recorder with real-time VU metering & 16kHz Mono PCM WAV encoding
 // Encoding to 16kHz 16-bit mono WAV ensures universal compatibility with OpenRouter input_audio models.
 
+import { logger } from './logger'
+
 export interface RecordingResult {
   wavBlob: Blob
   base64Wav: string
@@ -155,18 +157,24 @@ export class VoiceRecorder {
       await this.cancel()
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      logger.error('Audio', '브라우저가 mediaDevices.getUserMedia를 지원하지 않음')
       throw new Error('이 브라우저는 마이크 녹음 API를 지원하지 않습니다.')
     }
 
     this.onLevelCb = onLevel ?? null
     this.chunks = []
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    })
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+    } catch (err) {
+      logger.error('Audio', '마이크 접근(getUserMedia) 실패', err)
+      throw err
+    }
 
     // Setup Web Audio Analyser for live VU meter
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
@@ -193,6 +201,13 @@ export class VoiceRecorder {
     this.mediaRecorder = supportedMime
       ? new MediaRecorder(this.stream, { mimeType: supportedMime })
       : new MediaRecorder(this.stream)
+
+    const audioTrack = this.stream.getAudioTracks()[0]
+    logger.info('Audio', '마이크 녹음 시작', {
+      mimeType: this.mediaRecorder.mimeType || supportedMime || '(browser default)',
+      trackLabel: audioTrack?.label || '(hidden)',
+      audioCtxState: this.audioCtx?.state,
+    })
 
     this.mediaRecorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) {
@@ -233,15 +248,20 @@ export class VoiceRecorder {
     const elapsedSec = Math.max(0.5, (Date.now() - this.startTime) / 1000)
     const recorder = this.mediaRecorder
 
+    const chunkCount = this.chunks.length
     const rawBlob = await new Promise<Blob>((resolve, reject) => {
       recorder.onstop = () => {
         const mime = recorder.mimeType || 'audio/webm'
         resolve(new Blob(this.chunks, { type: mime }))
       }
-      recorder.onerror = () => reject(new Error('녹음 종료 중 오류가 발생했습니다.'))
+      recorder.onerror = (ev) => {
+        logger.error('Audio', 'MediaRecorder onerror 발생', ev)
+        reject(new Error('녹음 종료 중 오류가 발생했습니다.'))
+      }
       try {
         recorder.stop()
       } catch (err) {
+        logger.error('Audio', 'MediaRecorder.stop() 예외 발생', err)
         reject(err)
       }
     })
@@ -251,13 +271,27 @@ export class VoiceRecorder {
     try {
       const { wavBlob, durationSec } = await convertBlobTo16kWav(rawBlob)
       const base64Wav = await blobToBase64(wavBlob)
+      logger.info('Audio', '녹음 16kHz WAV 변환 완료', {
+        rawBytes: rawBlob.size,
+        rawType: rawBlob.type,
+        chunkCount,
+        wavBytes: wavBlob.size,
+        durationSec: Math.round((durationSec || elapsedSec) * 10) / 10,
+      })
       return {
         wavBlob,
         base64Wav,
         durationSec: Math.round((durationSec || elapsedSec) * 10) / 10,
         mimeType: 'audio/wav',
       }
-    } catch {
+    } catch (err) {
+      logger.warn('Audio', 'WAV 디코딩 실패로 무음 WAV 대체 생성', {
+        rawBytes: rawBlob.size,
+        rawType: rawBlob.type,
+        chunkCount,
+        elapsedSec: Math.round(elapsedSec * 10) / 10,
+        error: err,
+      })
       // Fallback: if decoding fails (e.g., very short empty recording), return empty silent wav
       const silentSamples = new Float32Array(1600)
       const wavBlob = encodeMonoPcmToWav(silentSamples, 16000)

@@ -1,5 +1,7 @@
 // Optional Browser Web Speech API STT wrapper (fallback or instant live captioning)
 
+import { logger } from './logger'
+
 interface SpeechRecognitionEventLike {
   resultIndex: number
   results: {
@@ -79,6 +81,9 @@ export class BrowserSpeechStt {
     rec.onerror = (e) => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         this.shouldKeepRunning = false
+        logger.error('STT', `브라우저 Web Speech STT 권한/서비스 오류: ${e.error}`)
+      } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
+        logger.warn('STT', `브라우저 Web Speech STT 오류: ${e.error}`)
       }
     }
 
@@ -86,8 +91,8 @@ export class BrowserSpeechStt {
       if (this.shouldKeepRunning) {
         try {
           rec.start()
-        } catch {
-          // ignore restart error
+        } catch (err) {
+          logger.warn('STT', '브라우저 Web Speech STT 자동 재시작 실패', err)
         }
       }
     }
@@ -95,9 +100,11 @@ export class BrowserSpeechStt {
     this.recognition = rec
     try {
       rec.start()
+      logger.info('STT', `브라우저 Web Speech STT 시작 (${lang})`)
       return true
-    } catch {
+    } catch (err) {
       this.shouldKeepRunning = false
+      logger.error('STT', '브라우저 Web Speech STT 시작 실패', err)
       return false
     }
   }

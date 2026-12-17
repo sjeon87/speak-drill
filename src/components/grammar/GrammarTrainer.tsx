@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { CURATED_GRAMMAR_DRILLS, GRAMMAR_CHEAT_SHEETS } from '../../data/grammarBank'
 import { VoiceRecorder } from '../../services/audioRecorder'
+import { logger, requestOpenLogViewer } from '../../services/logger'
 import { openRouterChatJson, transcribeAudioViaOpenRouter } from '../../services/openrouter'
 import {
   buildAiGrammarDrillGeneratorMessages,
@@ -262,6 +263,7 @@ export const GrammarTrainer: React.FC<GrammarTrainerProps> = ({
           setStatusError('음성이 인식되지 않았습니다. 조금 더 크게 영어로 말씀해 보시거나 직접 입력해 주세요.')
         }
       } catch (err) {
+        logger.error('Grammar', '문법 드릴 음성 전사 실패', err)
         setStatusError(err instanceof Error ? err.message : '음성 전사 중 오류가 발생했습니다.')
       } finally {
         setIsTranscribing(false)
@@ -282,6 +284,7 @@ export const GrammarTrainer: React.FC<GrammarTrainerProps> = ({
       }
       setIsRecording(true)
     } catch (err) {
+      logger.error('Grammar', '문법 드릴 마이크 접근 실패', err)
       setStatusError(
         err instanceof Error ? `마이크 권한 오류: ${err.message}` : '마이크를 사용할 수 없습니다.',
       )
@@ -331,6 +334,7 @@ export const GrammarTrainer: React.FC<GrammarTrainerProps> = ({
       setEvalResult(result)
       onRecordAttempt(currentItem.category, result.isCorrect && result.targetHit)
     } catch (err) {
+      logger.error('Grammar', 'AI 문법 채점 실패 — 로컬 평가로 대체', err)
       setStatusError(err instanceof Error ? err.message : 'AI 문법 채점 중 오류가 발생했습니다.')
       const fallback = evaluateLocally(answerText, expected, isRepair ? currentItem.errorHighlight : undefined)
       setEvalResult(fallback)
@@ -386,6 +390,7 @@ export const GrammarTrainer: React.FC<GrammarTrainerProps> = ({
         resetItemState()
       }
     } catch (err) {
+      logger.error('Grammar', `AI 드릴 생성 실패 (${targetCat})`, err)
       setStatusError(err instanceof Error ? err.message : 'AI 드릴 생성 실패')
     } finally {
       setIsGeneratingDrills(false)
@@ -588,15 +593,24 @@ export const GrammarTrainer: React.FC<GrammarTrainerProps> = ({
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{statusError}</span>
           </div>
-          {!settings.openRouterApiKey.trim() && (
+          <div className="flex items-center gap-1.5">
+            {!settings.openRouterApiKey.trim() && (
+              <button
+                type="button"
+                onClick={onGoToSettings}
+                className="rounded-lg bg-amber-600 px-3 py-1 font-bold text-white cursor-pointer"
+              >
+                설정 열기
+              </button>
+            )}
             <button
               type="button"
-              onClick={onGoToSettings}
-              className="rounded-lg bg-amber-600 px-3 py-1 font-bold text-white cursor-pointer"
+              onClick={requestOpenLogViewer}
+              className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
             >
-              설정 열기
+              로그 보기
             </button>
-          )}
+          </div>
         </div>
       )}
 

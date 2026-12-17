@@ -8,6 +8,7 @@ import {
   Mic,
   Settings,
   SpellCheck,
+  Terminal,
   WifiOff,
 } from 'lucide-react'
 import type { NavTab, TargetGrade } from '../../types'
@@ -21,7 +22,9 @@ interface SidebarProps {
   scriptCount: number
   showInstallButton: boolean
   isOffline: boolean
+  errorLogCount: number
   onInstallClick: () => void
+  onOpenLogs: () => void
 }
 
 const NAV_ITEMS: Array<{
@@ -47,7 +50,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   scriptCount,
   showInstallButton,
   isOffline,
+  errorLogCount,
   onInstallClick,
+  onOpenLogs,
 }) => {
   return (
     <>
@@ -145,6 +150,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {hasApiKey ? 'OpenRouter BYOK 연결됨' : 'OpenRouter 키 설정 필요'}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={onOpenLogs}
+            className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+              errorLogCount > 0
+                ? 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100/70'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Terminal className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">진단 로그 보기 · 복사</span>
+            </span>
+            {errorLogCount > 0 && (
+              <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                {errorLogCount}
+              </span>
+            )}
+          </button>
         </div>
       </aside>
 
@@ -168,6 +193,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 앱 설치
               </button>
             )}
+            <button
+              type="button"
+              onClick={onOpenLogs}
+              aria-label="진단 로그 보기 및 복사"
+              className={`flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                errorLogCount > 0
+                  ? 'border-rose-200 bg-rose-50 text-rose-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Terminal className="h-3 w-3 shrink-0" />
+              <span>로그</span>
+              {errorLogCount > 0 && (
+                <span className="rounded-full bg-rose-600 px-1 text-[10px] font-extrabold text-white">
+                  {errorLogCount}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => onSelectTab('settings')}

@@ -15,6 +15,7 @@ import {
 import { assembleExamQuestions, buildSecondHalfQuestions } from '../../data/opicQuestions'
 import { PRESET_SURVEYS } from '../../data/opicSurvey'
 import { blobToBase64 } from '../../services/audioRecorder'
+import { logger, requestOpenLogViewer } from '../../services/logger'
 import { openRouterChatJson, transcribeAudioViaOpenRouter } from '../../services/openrouter'
 import { buildExamGradingMessages } from '../../services/opicPrompts'
 import {
@@ -135,6 +136,10 @@ export const MockExamFlow: React.FC<MockExamFlowProps> = ({
       level: initialLevel,
       mode: examMode,
     })
+    logger.info('Exam', `모의시험 시작 (${examMode}, Lv.${initialLevel}, ${assembled.length}문항)`, {
+      examId: id,
+      sttEngine: settings.sttEngine,
+    })
     setActiveExamId(id)
     setActiveQuestions(assembled)
     setStage('testing')
@@ -169,6 +174,11 @@ export const MockExamFlow: React.FC<MockExamFlowProps> = ({
     setStage('grading')
     setGradingError(null)
     setGradingProgressPct(5)
+    logger.info('Exam', `채점 파이프라인 시작 (${baseSession.id}, ${baseSession.questions.length}문항)`, {
+      sttEngine: settings.sttEngine,
+      sttModel: settings.sttModel,
+      llmModel: settings.llmModel,
+    })
 
     const updatedAnswers: RecordedAnswer[] = [...baseSession.answers]
     const totalQ = baseSession.questions.length
@@ -208,6 +218,12 @@ export const MockExamFlow: React.FC<MockExamFlowProps> = ({
             ans.sttError = undefined
           } catch (err) {
             ans.sttError = err instanceof Error ? err.message : 'STT 전사 오류'
+            logger.error('Exam', `Q${q.number} STT 전사 실패`, {
+              examId: baseSession.id,
+              questionId: q.id,
+              durationSec: ans.durationSec,
+              error: err,
+            })
           }
         }
       }
@@ -313,11 +329,15 @@ export const MockExamFlow: React.FC<MockExamFlowProps> = ({
 
       await saveExamSession(gradedSession)
       await onExamsChanged()
+      logger.info('Exam', `모의시험 채점 완료 (${gradedSession.predictedGrade}, ${gradedSession.overallScore}점)`, {
+        examId: gradedSession.id,
+      })
       setGradingProgressPct(100)
       setCurrentReport(gradedSession)
       onSelectReportId(gradedSession.id)
       setStage('report')
     } catch (err) {
+      logger.error('Exam', `AI 채점 실패 (${baseSession.id})`, err)
       setGradingError(err instanceof Error ? err.message : 'AI 채점 중 오류가 발생했습니다.')
       setCurrentReport(sessionWithTranscripts)
       await onExamsChanged()
@@ -464,9 +484,18 @@ export const MockExamFlow: React.FC<MockExamFlowProps> = ({
     return (
       <div className="space-y-4">
         {gradingError && (
-          <div className="mx-auto flex max-w-6xl items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{gradingError}</span>
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{gradingError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={requestOpenLogViewer}
+              className="shrink-0 rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+            >
+              로그 보기 · 복사
+            </button>
           </div>
         )}
         <ExamReport

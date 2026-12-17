@@ -1,6 +1,7 @@
 // OpenRouter BYOK client for both Chat LLM and Multimodal Audio STT
 
 import type { AppSettings, OpenRouterModelInfo } from '../types'
+import { logger } from './logger'
 
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
 
@@ -112,8 +113,14 @@ export async function openRouterChat(params: {
   jsonMode?: boolean
 }): Promise<string> {
   if (!params.apiKey || !params.apiKey.trim()) {
+    logger.warn('OpenRouter', 'API 키가 비어 있어 요청을 중단했습니다.', { model: params.model })
     throw new OpenRouterError('OpenRouter API 키가 설정되지 않았습니다. [설정] 메뉴에서 BYOK 키를 입력해 주세요.')
   }
+
+  const hasAudio = params.messages.some(
+    (m) => Array.isArray(m.content) && m.content.some((part) => part.type === 'input_audio'),
+  )
+  const startedAt = Date.now()
 
   const body: Record<string, unknown> = {
     model: params.model,
@@ -127,34 +134,103 @@ export async function openRouterChat(params: {
     body.response_format = { type: 'json_object' }
   }
 
-  const res = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
-    method: 'POST',
-    headers: buildHeaders(params.apiKey),
-    body: JSON.stringify(body),
-  })
+  let res: Response
+  try {
+    res = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: buildHeaders(params.apiKey),
+      body: JSON.stringify(body),
+    })
+  } catch (err) {
+    logger.error('OpenRouter', `네트워크 요청 실패 (${params.model})`, {
+      model: params.model,
+      hasAudio,
+      jsonMode: Boolean(params.jsonMode),
+      elapsedMs: Date.now() - startedAt,
+      error: err,
+    })
+    throw new OpenRouterError(
+      `OpenRouter 서버에 연결하지 못했습니다. 네트워크 상태를 확인해 주세요. (${
+        err instanceof Error ? err.message : String(err)
+      })`,
+    )
+  }
 
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     // Some models don't support response_format: json_object — retry once without jsonMode if 400
     if (res.status === 400 && params.jsonMode) {
-      delete body.response_format
-      const retry = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
-        method: 'POST',
-        headers: buildHeaders(params.apiKey),
-        body: JSON.stringify(body),
+      logger.warn('OpenRouter', `HTTP 400 발생으로 json_object 모드 제외 후 재시도 (${params.model})`, {
+        model: params.model,
+        status: res.status,
+        bodySnippet: text.slice(0, 400),
       })
+      delete body.response_format
+      let retry: Response
+      try {
+        retry = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
+          method: 'POST',
+          headers: buildHeaders(params.apiKey),
+          body: JSON.stringify(body),
+        })
+      } catch (err) {
+        logger.error('OpenRouter', `재시도 네트워크 요청 실패 (${params.model})`, {
+          model: params.model,
+          elapsedMs: Date.now() - startedAt,
+          error: err,
+        })
+        throw new OpenRouterError(
+          `OpenRouter 재시도 연결 실패: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
       if (retry.ok) {
         const data = await retry.json()
-        return extractAssistantText(data)
+        const output = extractAssistantText(data)
+        logger.info('OpenRouter', `재시도 응답 성공 (${params.model})`, {
+          model: params.model,
+          elapsedMs: Date.now() - startedAt,
+          outputChars: output.length,
+        })
+        return output
       }
       const retryText = await retry.text().catch(() => '')
+      logger.error('OpenRouter', `재시도 HTTP ${retry.status} 오류 (${params.model})`, {
+        model: params.model,
+        status: retry.status,
+        elapsedMs: Date.now() - startedAt,
+        bodySnippet: retryText.slice(0, 500),
+      })
       throw parseApiError(retry.status, retryText)
     }
+    logger.error('OpenRouter', `HTTP ${res.status} 오류 (${params.model})`, {
+      model: params.model,
+      hasAudio,
+      jsonMode: Boolean(params.jsonMode),
+      status: res.status,
+      elapsedMs: Date.now() - startedAt,
+      bodySnippet: text.slice(0, 500),
+    })
     throw parseApiError(res.status, text)
   }
 
   const data = await res.json()
-  return extractAssistantText(data)
+  const output = extractAssistantText(data)
+  if (!output) {
+    logger.warn('OpenRouter', `응답 본문이 비어 있습니다 (${params.model})`, {
+      model: params.model,
+      hasAudio,
+      elapsedMs: Date.now() - startedAt,
+    })
+  } else {
+    logger.info('OpenRouter', `응답 성공 (${params.model})`, {
+      model: params.model,
+      hasAudio,
+      jsonMode: Boolean(params.jsonMode),
+      elapsedMs: Date.now() - startedAt,
+      outputChars: output.length,
+    })
+  }
+  return output
 }
 
 function extractAssistantText(data: unknown): string {
@@ -216,6 +292,10 @@ export function extractJsonFromText<T>(raw: string): T {
     }
   }
 
+  logger.error('OpenRouter', 'AI 응답 JSON 파싱 실패', {
+    rawLength: trimmed.length,
+    rawPreview: trimmed.slice(0, 500),
+  })
   throw new Error('AI 응답을 JSON으로 파싱하지 못했습니다. 다시 시도해 주세요.')
 }
 
@@ -257,6 +337,9 @@ export async function transcribeAudioViaOpenRouter(params: {
     .filter(Boolean)
     .join('\n')
 
+  const approxKb = Math.round((params.base64Wav.length * 3) / 4 / 1024)
+  logger.info('STT', `OpenRouter Audio STT 요청 시작 (${params.sttModel}, ~${approxKb}KB)`)
+
   const result = await openRouterChat({
     apiKey: params.apiKey,
     model: params.sttModel,
@@ -281,8 +364,13 @@ export async function transcribeAudioViaOpenRouter(params: {
 
   const cleaned = result.replace(/^["'`]+|["'`]+$/g, '').trim()
   if (cleaned === '[NO_SPEECH]' || cleaned.toUpperCase().includes('[NO_SPEECH]')) {
+    logger.warn('STT', `OpenRouter Audio STT 무음 판정 ([NO_SPEECH], ${params.sttModel})`)
     return ''
   }
+  logger.info('STT', `OpenRouter Audio STT 완료 (${cleaned.length}자)`, {
+    sttModel: params.sttModel,
+    approxKb,
+  })
   return cleaned
 }
 
@@ -301,8 +389,17 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<{
   audioModels: OpenRouterModelInfo[]
 }> {
   const headers: HeadersInit = apiKey?.trim() ? buildHeaders(apiKey) : {}
-  const res = await fetch(`${OPENROUTER_BASE_URL}/models`, { headers })
+  let res: Response
+  try {
+    res = await fetch(`${OPENROUTER_BASE_URL}/models`, { headers })
+  } catch (err) {
+    logger.error('OpenRouter', '모델 카탈로그 네트워크 조회 실패', err)
+    throw new OpenRouterError(
+      `OpenRouter 모델 목록에 연결하지 못했습니다. (${err instanceof Error ? err.message : String(err)})`,
+    )
+  }
   if (!res.ok) {
+    logger.error('OpenRouter', `모델 카탈로그 HTTP ${res.status} 오류`)
     throw new OpenRouterError(`OpenRouter 모델 목록 조회 실패 (HTTP ${res.status})`, res.status)
   }
   const json = (await res.json()) as { data?: OpenRouterModelInfo[] }
@@ -323,6 +420,8 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<{
     const modalityStr = (m.architecture?.modality ?? '').toLowerCase()
     return (mods.includes('audio') || modalityStr.includes('audio')) && !m.id.includes('lyria')
   })
+
+  logger.info('OpenRouter', `모델 카탈로그 동기화 완료 (전체 ${allModels.length}, 오디오 ${audioModels.length})`)
 
   return {
     allModels,

@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw, Share, WifiOff, X } from 'lucide-react'
+import { LogViewerModal } from './components/common/LogViewerModal'
 import { Sidebar } from './components/common/Sidebar'
 import { Dashboard } from './components/dashboard/Dashboard'
 import { MockExamFlow } from './components/exam/MockExamFlow'
 import { GrammarTrainer } from './components/grammar/GrammarTrainer'
 import { ScriptStudio } from './components/scripts/ScriptStudio'
 import { SettingsView } from './components/settings/SettingsView'
+import { useDiagnosticLogs } from './hooks/useDiagnosticLogs'
 import { usePwa } from './hooks/usePwa'
+import { subscribeOpenLogViewer } from './services/logger'
 import {
   loadExamSessions,
   loadGrammarProgress,
@@ -43,8 +46,10 @@ export function App() {
   )
   const [examHistory, setExamHistory] = useState<MockExamSession[]>([])
   const [showIosInstallGuide, setShowIosInstallGuide] = useState(false)
+  const [showLogViewer, setShowLogViewer] = useState(false)
 
   const pwa = usePwa()
+  const { counts: logCounts } = useDiagnosticLogs()
 
   // Cross-feature deep-link states (e.g., Report Weakness -> Grammar Category or Script Topic)
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null)
@@ -65,6 +70,12 @@ export function App() {
     return () => {
       active = false
     }
+  }, [])
+
+  useEffect(() => {
+    return subscribeOpenLogViewer(() => {
+      setShowLogViewer(true)
+    })
   }, [])
 
   const handleChangeSettings = (next: AppSettings) => {
@@ -152,7 +163,9 @@ export function App() {
         scriptCount={scripts.length}
         showInstallButton={!pwa.isInstalled && (pwa.canInstall || pwa.isIosSafari)}
         isOffline={pwa.isOffline}
+        errorLogCount={logCounts.error}
         onInstallClick={handleInstallClick}
+        onOpenLogs={() => setShowLogViewer(true)}
       />
 
       <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-8 lg:py-8">
@@ -306,6 +319,8 @@ export function App() {
           </div>
         </div>
       )}
+      {/* Diagnostic Log Viewer Modal */}
+      <LogViewerModal open={showLogViewer} onClose={() => setShowLogViewer(false)} />
     </div>
   )
 }
