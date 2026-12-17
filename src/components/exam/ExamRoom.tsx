@@ -78,6 +78,9 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
   const [answerSec, setAnswerSec] = useState(0)
   const [remainingExamSec, setRemainingExamSec] = useState(mode === 'full' ? 40 * 60 : 15 * 60)
   const [micError, setMicError] = useState<string | null>(null)
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null)
+  const [speakingRunId, setSpeakingRunId] = useState(0)
+  const [stuckSpeakingRunId, setStuckSpeakingRunId] = useState<number | null>(null)
   const [manualFallbackText, setManualFallbackText] = useState('')
   const [showSubtitle, setShowSubtitle] = useState(false)
   const [showExitConfirm, setShowExitConfirm] = useState(false)
@@ -94,6 +97,7 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
   const answerStartRef = useRef<number>(0)
   const replayTimerRef = useRef<number | null>(null)
   const runTokenRef = useRef<number>(0)
+  const isReplayRunRef = useRef<boolean>(false)
 
   const currentQuestion = questions[currentIdx]
   const totalQuestions = questions.length
@@ -133,6 +137,21 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
     return () => window.clearInterval(timer)
   }, [phase])
 
+  // Belt-and-suspenders UI safety net if OS TTS ever stalls past expected duration
+  useEffect(() => {
+    if (phase !== 'speaking' || !currentQuestion) return
+    const safeRate = Math.max(0.5, settings.ttsRate || 1.0)
+    const maxExpectedMs = Math.max(
+      16000,
+      Math.ceil((currentQuestion.promptText.length / 7 / safeRate) * 1000) + 8000,
+    )
+    const activeRun = speakingRunId
+    const timer = window.setTimeout(() => {
+      setStuckSpeakingRunId(activeRun)
+    }, maxExpectedMs)
+    return () => window.clearTimeout(timer)
+  }, [phase, currentQuestion, settings.ttsRate, speakingRunId])
+
   // Record exam start timestamp & cleanup on unmount
   useEffect(() => {
     examStartRef.current = Date.now()
@@ -150,6 +169,7 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
     async (token: number, startReplayWindow: boolean, questionNumber: number) => {
       if (token !== runTokenRef.current) return
       setMicError(null)
+      setStuckSpeakingRunId(null)
       playCueBeep('start')
       answerStartRef.current = Date.now()
       setAnswerSec(0)
@@ -197,8 +217,12 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
   const playQuestionPrompt = useCallback(
     async (question: ExamQuestion, isReplay: boolean) => {
       const token = ++runTokenRef.current
+      isReplayRunRef.current = isReplay
       clearReplayTimer()
       setReplayWindowSec(0)
+      setTtsNotice(null)
+      setStuckSpeakingRunId(null)
+      setSpeakingRunId(token)
       await stopActiveRecordingSilently()
       if (token !== runTokenRef.current) return
 
@@ -208,6 +232,11 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
         rate: settings.ttsRate,
         pitch: settings.ttsPitch,
         volume: settings.ttsVolume,
+        onError: (err) => {
+          if (token === runTokenRef.current) {
+            setTtsNotice(err)
+          }
+        },
       })
 
       if (token !== runTokenRef.current) return
@@ -225,6 +254,21 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
     ],
   )
 
+  const handleForceStartRecording = async () => {
+    if (!currentQuestion || phase !== 'speaking') return
+    const token = ++runTokenRef.current
+    ttsService.stop()
+    setStuckSpeakingRunId(null)
+    logger.warn('Exam', `Q${currentQuestion.number} 사용자 수동 녹음 전환 (음성 대기 스킵)`)
+    await beginRecording(token, !isReplayRunRef.current, currentQuestion.number)
+  }
+
+  const handleRetrySpeaking = async () => {
+    if (!currentQuestion || phase !== 'speaking') return
+    logger.info('Exam', `Q${currentQuestion.number} 질문 음성 수동 재시도`)
+    await playQuestionPrompt(currentQuestion, isReplayRunRef.current)
+  }
+
   // Single clean effect to start reading each question (React StrictMode safe)
   const activeStartKey =
     phase === 'mid_adjust' || !currentQuestion
@@ -234,11 +278,13 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
   useEffect(() => {
     if (!activeStartKey || !currentQuestion) return
     let cancelled = false
+    // Give the transition beep (~160ms) time to finish before speaking Q2+
+    const startDelayMs = currentIdx === 0 ? 100 : 220
     const timer = window.setTimeout(() => {
       if (!cancelled) {
         playQuestionPrompt(currentQuestion, false)
       }
-    }, 80)
+    }, startDelayMs)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
@@ -681,6 +727,49 @@ export const ExamRoom: React.FC<ExamRoomProps> = ({
                       })}
                     </div>
                   </div>
+
+                  {/* Emergency TTS stall recovery (only shown if speaking exceeds expected ceiling) */}
+                  {phase === 'speaking' && stuckSpeakingRunId === speakingRunId && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                        <span>질문 음성이 멈추거나 무음 상태인가요? 다시 재생하거나 바로 답변 녹음을 시작할 수 있습니다.</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleRetrySpeaking}
+                          className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                        >
+                          음성 다시 재생
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleForceStartRecording}
+                          className="rounded-md bg-[#F26522] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-orange-600 cursor-pointer"
+                        >
+                          바로 녹음 시작
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* TTS error notice (non-blocking) */}
+                  {ttsNotice && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{ttsNotice}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={requestOpenLogViewer}
+                        className="shrink-0 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                      >
+                        로그 보기
+                      </button>
+                    </div>
+                  )}
 
                   {/* Fallback text input ONLY if mic failed */}
                   {micError && (
