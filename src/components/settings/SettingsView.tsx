@@ -30,8 +30,10 @@ import {
 import {
   fetchOpenRouterModels,
   formatModelPricePerM,
+  isTranscriptionOnlyModel,
   RECOMMENDED_LLM_MODELS,
   RECOMMENDED_STT_MODELS,
+  RECOMMENDED_TRANSCRIPTION_MODELS,
   testOpenRouterKey,
 } from '../../services/openrouter'
 import { clearAllUserData } from '../../services/storage'
@@ -61,6 +63,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [loadingModels, setLoadingModels] = useState(false)
   const [catalogLlm, setCatalogLlm] = useState<OpenRouterModelInfo[]>([])
   const [catalogAudio, setCatalogAudio] = useState<OpenRouterModelInfo[]>([])
+  const [catalogTranscription, setCatalogTranscription] = useState<OpenRouterModelInfo[]>([])
   const [catalogUpdatedAt, setCatalogUpdatedAt] = useState<string | null>(null)
   const [modelSearch, setModelSearch] = useState('')
   const [modelFetchError, setModelFetchError] = useState<string | null>(null)
@@ -78,9 +81,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setLoadingModels(true)
     setModelFetchError(null)
     try {
-      const { allModels, audioModels } = await fetchOpenRouterModels(settings.openRouterApiKey)
+      const { allModels, audioModels, transcriptionModels } = await fetchOpenRouterModels(
+        settings.openRouterApiKey,
+      )
       setCatalogLlm(allModels)
       setCatalogAudio(audioModels)
+      setCatalogTranscription(transcriptionModels)
       setCatalogUpdatedAt(new Date().toLocaleTimeString('ko-KR'))
     } catch (err) {
       setModelFetchError(err instanceof Error ? err.message : '모델 목록 조회 실패')
@@ -103,10 +109,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     let active = true
     fetchOpenRouterModels()
-      .then(({ allModels, audioModels }) => {
+      .then(({ allModels, audioModels, transcriptionModels }) => {
         if (!active) return
         setCatalogLlm(allModels)
         setCatalogAudio(audioModels)
+        setCatalogTranscription(transcriptionModels)
         setCatalogUpdatedAt(new Date().toLocaleTimeString('ko-KR'))
       })
       .catch(() => {
@@ -132,6 +139,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       (m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
     )
   }, [catalogAudio, modelSearch])
+
+  const filteredCatalogTranscription = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase()
+    if (!q) return catalogTranscription
+    return catalogTranscription.filter(
+      (m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
+    )
+  }, [catalogTranscription, modelSearch])
+
+  const isSelectedSttTranscription = useMemo(() => {
+    const id = settings.sttModel.trim().toLowerCase()
+    if (!id) return false
+    if (catalogTranscription.some((m) => m.id.toLowerCase() === id)) return true
+    if (catalogAudio.some((m) => m.id.toLowerCase() === id)) return false
+    return isTranscriptionOnlyModel(settings.sttModel)
+  }, [settings.sttModel, catalogTranscription, catalogAudio])
 
   const update = (patch: Partial<AppSettings>) => {
     onChangeSettings({ ...settings, ...patch })
@@ -281,7 +304,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span className="text-xs font-bold text-slate-800">모델 선택 (LLM / STT)</span>
               {catalogUpdatedAt && (
                 <span className="ml-2 text-[11px] text-emerald-600 font-medium">
-                  실시간 카탈로그 동기화 ({catalogLlm.length}개 · 오디오 {catalogAudio.length}개 · {catalogUpdatedAt})
+                  실시간 카탈로그 동기화 ({catalogLlm.length}개 · 오디오 {catalogAudio.length}개 · 전용 STT{' '}
+                  {catalogTranscription.length}개 · {catalogUpdatedAt})
                 </span>
               )}
             </div>
@@ -303,7 +327,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="text"
                 value={modelSearch}
                 onChange={(e) => setModelSearch(e.target.value)}
-                placeholder="OpenRouter 전체 모델 검색 (예: gemini-4, claude, gpt-6, voxtral, audio)..."
+                placeholder="OpenRouter 전체 모델 검색 (예: gemini-4, claude, gpt-6, whisper, voxtral, audio)..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-8 text-xs focus:border-[#F26522] focus:bg-white focus:outline-none"
               />
             </div>
@@ -373,12 +397,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {/* STT Engine & Audio Model */}
             <div className="space-y-2">
               <label className="block text-xs font-bold text-slate-700">
-                STT (음성 인식) 모델 — 오디오 입력 지원 모델
+                STT (음성 인식) 모델 — 멀티모달 오디오 · Whisper 등 전용 STT 지원
               </label>
               <select
                 value={
                   RECOMMENDED_STT_MODELS.some((m) => m.id === settings.sttModel) ||
-                  filteredCatalogAudio.some((m) => m.id === settings.sttModel)
+                  RECOMMENDED_TRANSCRIPTION_MODELS.some((m) => m.id === settings.sttModel) ||
+                  filteredCatalogAudio.some((m) => m.id === settings.sttModel) ||
+                  filteredCatalogTranscription.some((m) => m.id === settings.sttModel)
                     ? settings.sttModel
                     : '__custom__'
                 }
@@ -387,15 +413,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-[#F26522] focus:outline-none"
               >
-                <optgroup label="추천 최신 Audio STT 모델 (원음 전사)">
+                <optgroup label="추천 멀티모달 Audio STT (원음·문법오류 보존 추천)">
                   {RECOMMENDED_STT_MODELS.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label}
                     </option>
                   ))}
                 </optgroup>
+                <optgroup label="추천 전용 전사 STT (Whisper 등 · /audio/transcriptions)">
+                  {RECOMMENDED_TRANSCRIPTION_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </optgroup>
                 {filteredCatalogAudio.length > 0 && (
-                  <optgroup label={`OpenRouter 오디오 지원 모델 (${filteredCatalogAudio.length})`}>
+                  <optgroup label={`OpenRouter 멀티모달 오디오 모델 (${filteredCatalogAudio.length})`}>
                     {filteredCatalogAudio.map((m) => {
                       const price = formatModelPricePerM(m.pricing)
                       return (
@@ -406,15 +439,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     })}
                   </optgroup>
                 )}
-                <option value="__custom__">직접 오디오 모델 ID 입력</option>
+                {filteredCatalogTranscription.length > 0 && (
+                  <optgroup label={`OpenRouter 전용 전사 STT 모델 (${filteredCatalogTranscription.length})`}>
+                    {filteredCatalogTranscription.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.id})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <option value="__custom__">직접 오디오/STT 모델 ID 입력</option>
               </select>
               <input
                 type="text"
                 value={settings.sttModel}
                 onChange={(e) => update({ sttModel: e.target.value })}
-                placeholder="예: google/gemini-3.8-flash"
+                placeholder="예: google/gemini-3.8-flash 또는 openai/whisper-large-v3-turbo"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-[#F26522] focus:bg-white focus:outline-none"
               />
+              {settings.sttModel.trim() && (
+                <p className="text-[11px] leading-relaxed text-slate-500">
+                  {isSelectedSttTranscription ? (
+                    <>
+                      <span className="mr-1.5 inline-block rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-700">
+                        /audio/transcriptions
+                      </span>
+                      전용 전사 API로 자동 요청됩니다. (참고: Whisper 등 전용 STT는 사소한 문법 실수를 자연스럽게 보정할 수 있어, 문법 오류 정밀 감지에는 멀티모달 오디오 모델을 권장합니다.)
+                    </>
+                  ) : (
+                    <>
+                      <span className="mr-1.5 inline-block rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
+                        /chat/completions
+                      </span>
+                      멀티모달 오디오 API로 요청되어 문법 실수와 필러를 보정 없이 원음 그대로 전사합니다.
+                    </>
+                  )}
+                </p>
+              )}
             </div>
           </div>
 
@@ -444,7 +505,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     OpenRouter Audio STT (BYOK · 추천)
                   </div>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                    16kHz WAV 녹음을 OpenRouter 오디오 모델로 전송해 문법 실수와 필러를 자동 보정 없이 원음 그대로 전사합니다.
+                    16kHz WAV 녹음을 선택한 모델에 맞춰 멀티모달 오디오 API 또는 전용 전사 API(Whisper 등)로 자동 전송해 전사합니다.
                   </p>
                 </div>
               </label>

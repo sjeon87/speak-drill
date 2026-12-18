@@ -133,6 +133,7 @@ export interface OpenRouterModelInfo {
     output_modalities?: string[]
     modality?: string
   }
+  sttApi?: 'chat' | 'transcription'
 }
 
 // ===== Background Survey & Exam Types =====

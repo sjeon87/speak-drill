@@ -27,6 +27,48 @@ export const RECOMMENDED_STT_MODELS = [
   { id: 'google/gemini-4-neon', label: 'Gemini 4 Neon Audio (최상위 멀티모달 전사 · $3.00/M)' },
 ]
 
+export const RECOMMENDED_TRANSCRIPTION_MODELS = [
+  { id: 'openai/whisper-large-v3-turbo', label: 'Whisper Large V3 Turbo (전용 STT · 초고속 Whisper)' },
+  { id: 'openai/whisper-large-v3', label: 'Whisper Large V3 (전용 STT · 고정확도 Whisper)' },
+  { id: 'openai/gpt-4o-transcribe', label: 'GPT-4o Transcribe (OpenAI 전용 STT)' },
+  { id: 'openai/gpt-4o-mini-transcribe', label: 'GPT-4o Mini Transcribe (OpenAI 경량 전용 STT)' },
+  { id: 'deepgram/nova-3', label: 'Deepgram Nova-3 (초고속 전용 STT)' },
+  { id: 'elevenlabs/scribe-v2', label: 'ElevenLabs Scribe v2 (고정밀 전용 STT)' },
+  { id: 'google/gemini-3.5-transcribe', label: 'Gemini 3.5 Transcribe (Google 전용 STT)' },
+]
+
+const TRANSCRIPTION_MODEL_PATTERN =
+  /(whisper|transcribe|-asr(?:$|-)|\/asr|-stt(?:$|-)|\/grok-stt|\/scribe-|deepgram\/nova-|\/parakeet-|\/chirp-|assemblyai\/universal-|azure-llm-speech|voxtral-mini-3b-2507)/i
+
+const knownTranscriptionModelIds = new Set<string>(
+  RECOMMENDED_TRANSCRIPTION_MODELS.map((m) => m.id.toLowerCase()),
+)
+const knownChatAudioModelIds = new Set<string>(
+  RECOMMENDED_STT_MODELS.map((m) => m.id.toLowerCase()),
+)
+
+export function isTranscriptionOnlyModel(modelId: string): boolean {
+  const normalized = modelId.trim().toLowerCase()
+  if (!normalized) return false
+  if (knownTranscriptionModelIds.has(normalized)) return true
+  if (knownChatAudioModelIds.has(normalized)) return false
+  return TRANSCRIPTION_MODEL_PATTERN.test(normalized)
+}
+
+function markModelAsTranscription(modelId: string): void {
+  const normalized = modelId.trim().toLowerCase()
+  if (!normalized) return
+  knownTranscriptionModelIds.add(normalized)
+  knownChatAudioModelIds.delete(normalized)
+}
+
+function markModelAsChatAudio(modelId: string): void {
+  const normalized = modelId.trim().toLowerCase()
+  if (!normalized) return
+  knownChatAudioModelIds.add(normalized)
+  knownTranscriptionModelIds.delete(normalized)
+}
+
 export const DEPRECATED_MODEL_MIGRATIONS: Record<string, string> = {
   'google/gemini-2.5-flash': 'google/gemini-3.8-flash',
   'google/gemini-2.5-pro': 'google/gemini-4-hydrogen',
@@ -83,6 +125,12 @@ function parseApiError(status: number, bodyText: string): OpenRouterError {
   if (status === 402) {
     return new OpenRouterError(
       `OpenRouter 크레딧이 부족합니다. 계정에 크레딧을 충전하거나 다른 모델을 선택해 주세요. (${detail})`,
+      status,
+    )
+  }
+  if (status === 413) {
+    return new OpenRouterError(
+      `녹음 오디오 크기가 API 허용 한도를 초과했습니다. 조금 더 짧게 녹음해 주세요. (${detail})`,
       status,
     )
   }
@@ -313,12 +361,152 @@ export async function openRouterChatJson<T>(params: {
   return extractJsonFromText<T>(text)
 }
 
+function isUseTranscriptionsEndpointError(err: unknown): boolean {
+  if (!(err instanceof OpenRouterError)) return false
+  if (err.status !== 400 && err.status !== 404) return false
+  const msg = err.message.toLowerCase()
+  return (
+    msg.includes('/audio/transcriptions') ||
+    msg.includes('audio/transcriptions') ||
+    msg.includes('is a transcription model')
+  )
+}
+
+function isUseChatEndpointError(err: unknown): boolean {
+  if (!(err instanceof OpenRouterError)) return false
+  if (err.status !== 400 && err.status !== 404) return false
+  const msg = err.message.toLowerCase()
+  return (
+    msg.includes('chat/completions') ||
+    msg.includes('not a transcription model') ||
+    msg.includes('no endpoints found') ||
+    msg.includes('not a valid model id')
+  )
+}
+
 /**
- * Transcribe 16kHz Mono PCM WAV audio via OpenRouter multimodal input_audio.
- * Strictly instructs the model to preserve exact spoken grammar errors and fillers
- * (critical for accurate OPIc grading and grammar error detection!).
+ * Transcribe 16kHz Mono PCM WAV audio via OpenRouter dedicated STT endpoint
+ * (`POST /api/v1/audio/transcriptions`), used by Whisper, GPT-4o Transcribe,
+ * Deepgram Nova, ElevenLabs Scribe, and other transcription-only models.
  */
-export async function transcribeAudioViaOpenRouter(params: {
+export async function openRouterAudioTranscription(params: {
+  apiKey: string
+  model: string
+  base64Wav: string
+  language?: string
+}): Promise<string> {
+  if (!params.apiKey || !params.apiKey.trim()) {
+    logger.warn('STT', 'API 키가 비어 있어 전용 전사 요청을 중단했습니다.', { model: params.model })
+    throw new OpenRouterError('OpenRouter API 키가 설정되지 않았습니다. [설정] 메뉴에서 BYOK 키를 입력해 주세요.')
+  }
+
+  const startedAt = Date.now()
+  const approxKb = Math.round((params.base64Wav.length * 3) / 4 / 1024)
+  logger.info('STT', `OpenRouter 전용 전사 API 요청 시작 (${params.model}, ~${approxKb}KB)`)
+
+  const body: Record<string, unknown> = {
+    model: params.model,
+    input_audio: {
+      data: params.base64Wav,
+      format: 'wav',
+    },
+    response_format: 'json',
+  }
+  if (params.language) {
+    body.language = params.language
+  }
+
+  let res: Response
+  try {
+    res = await fetch(`${OPENROUTER_BASE_URL}/audio/transcriptions`, {
+      method: 'POST',
+      headers: buildHeaders(params.apiKey),
+      body: JSON.stringify(body),
+    })
+  } catch (err) {
+    logger.error('STT', `전용 전사 API 네트워크 요청 실패 (${params.model})`, {
+      model: params.model,
+      approxKb,
+      elapsedMs: Date.now() - startedAt,
+      error: err,
+    })
+    throw new OpenRouterError(
+      `OpenRouter 전사 서버에 연결하지 못했습니다. 네트워크 상태를 확인해 주세요. (${
+        err instanceof Error ? err.message : String(err)
+      })`,
+    )
+  }
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    // Some transcription providers may reject explicit language parameter — retry once without it
+    if (res.status === 400 && params.language && text.toLowerCase().includes('language')) {
+      logger.warn('STT', `HTTP 400(language) 발생으로 language 제외 후 재시도 (${params.model})`, {
+        model: params.model,
+        bodySnippet: text.slice(0, 400),
+      })
+      delete body.language
+      let retry: Response
+      try {
+        retry = await fetch(`${OPENROUTER_BASE_URL}/audio/transcriptions`, {
+          method: 'POST',
+          headers: buildHeaders(params.apiKey),
+          body: JSON.stringify(body),
+        })
+      } catch (err) {
+        logger.error('STT', `전용 전사 API 재시도 네트워크 실패 (${params.model})`, {
+          model: params.model,
+          elapsedMs: Date.now() - startedAt,
+          error: err,
+        })
+        throw new OpenRouterError(
+          `OpenRouter 전사 재시도 연결 실패: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+      if (retry.ok) {
+        const retryData = (await retry.json()) as { text?: string }
+        const retryCleaned = (typeof retryData?.text === 'string' ? retryData.text : '').trim()
+        logger.info('STT', `OpenRouter 전용 전사 재시도 완료 (${retryCleaned.length}자)`, {
+          sttModel: params.model,
+          approxKb,
+          elapsedMs: Date.now() - startedAt,
+        })
+        return retryCleaned
+      }
+      const retryText = await retry.text().catch(() => '')
+      logger.error('STT', `전용 전사 API 재시도 HTTP ${retry.status} 오류 (${params.model})`, {
+        model: params.model,
+        status: retry.status,
+        elapsedMs: Date.now() - startedAt,
+        bodySnippet: retryText.slice(0, 500),
+      })
+      throw parseApiError(retry.status, retryText)
+    }
+
+    logger.error('STT', `전용 전사 API HTTP ${res.status} 오류 (${params.model})`, {
+      model: params.model,
+      approxKb,
+      status: res.status,
+      elapsedMs: Date.now() - startedAt,
+      bodySnippet: text.slice(0, 500),
+    })
+    throw parseApiError(res.status, text)
+  }
+
+  const data = (await res.json()) as { text?: string }
+  const cleaned = (typeof data?.text === 'string' ? data.text : '')
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .trim()
+
+  logger.info('STT', `OpenRouter 전용 전사 완료 (${cleaned.length}자)`, {
+    sttModel: params.model,
+    approxKb,
+    elapsedMs: Date.now() - startedAt,
+  })
+  return cleaned
+}
+
+async function transcribeViaChatEndpoint(params: {
   apiKey: string
   sttModel: string
   base64Wav: string
@@ -338,7 +526,7 @@ export async function transcribeAudioViaOpenRouter(params: {
     .join('\n')
 
   const approxKb = Math.round((params.base64Wav.length * 3) / 4 / 1024)
-  logger.info('STT', `OpenRouter Audio STT 요청 시작 (${params.sttModel}, ~${approxKb}KB)`)
+  logger.info('STT', `OpenRouter Chat Audio STT 요청 시작 (${params.sttModel}, ~${approxKb}KB)`)
 
   const result = await openRouterChat({
     apiKey: params.apiKey,
@@ -364,14 +552,69 @@ export async function transcribeAudioViaOpenRouter(params: {
 
   const cleaned = result.replace(/^["'`]+|["'`]+$/g, '').trim()
   if (cleaned === '[NO_SPEECH]' || cleaned.toUpperCase().includes('[NO_SPEECH]')) {
-    logger.warn('STT', `OpenRouter Audio STT 무음 판정 ([NO_SPEECH], ${params.sttModel})`)
+    logger.warn('STT', `OpenRouter Chat Audio STT 무음 판정 ([NO_SPEECH], ${params.sttModel})`)
     return ''
   }
-  logger.info('STT', `OpenRouter Audio STT 완료 (${cleaned.length}자)`, {
+  logger.info('STT', `OpenRouter Chat Audio STT 완료 (${cleaned.length}자)`, {
     sttModel: params.sttModel,
     approxKb,
   })
   return cleaned
+}
+
+/**
+ * Transcribe 16kHz Mono PCM WAV audio via OpenRouter.
+ * Automatically routes dedicated transcription models (e.g. Whisper, Deepgram, Scribe, GPT-4o Transcribe)
+ * to `POST /api/v1/audio/transcriptions` and multimodal audio chat models (e.g. Gemini, GPT Audio, Voxtral)
+ * to `POST /api/v1/chat/completions`, with automatic one-shot fallback if an unseen model requires the other endpoint.
+ */
+export async function transcribeAudioViaOpenRouter(params: {
+  apiKey: string
+  sttModel: string
+  base64Wav: string
+  contextHint?: string
+}): Promise<string> {
+  const modelId = params.sttModel.trim()
+
+  if (isTranscriptionOnlyModel(modelId)) {
+    try {
+      return await openRouterAudioTranscription({
+        apiKey: params.apiKey,
+        model: modelId,
+        base64Wav: params.base64Wav,
+        language: 'en',
+      })
+    } catch (err) {
+      if (isUseChatEndpointError(err)) {
+        logger.warn('STT', `전용 전사 API 미지원 모델 감지 — Chat Audio API로 자동 전환 (${modelId})`, {
+          sttModel: modelId,
+          reason: err instanceof Error ? err.message : String(err),
+        })
+        markModelAsChatAudio(modelId)
+        return await transcribeViaChatEndpoint({ ...params, sttModel: modelId })
+      }
+      throw err
+    }
+  }
+
+  try {
+    return await transcribeViaChatEndpoint({ ...params, sttModel: modelId })
+  } catch (err) {
+    if (isUseTranscriptionsEndpointError(err)) {
+      logger.warn('STT', `전용 전사 모델 감지 — /audio/transcriptions API로 자동 전환 (${modelId})`, {
+        sttModel: modelId,
+        reason: err instanceof Error ? err.message : String(err),
+      })
+      markModelAsTranscription(modelId)
+      return await openRouterAudioTranscription({
+        apiKey: params.apiKey,
+        model: modelId,
+        base64Wav: params.base64Wav,
+        language: 'en',
+      })
+    }
+    throw err
+  }
 }
 
 export function formatModelPricePerM(pricing?: { prompt?: string; completion?: string }): string {
@@ -387,17 +630,24 @@ export function formatModelPricePerM(pricing?: { prompt?: string; completion?: s
 export async function fetchOpenRouterModels(apiKey?: string): Promise<{
   allModels: OpenRouterModelInfo[]
   audioModels: OpenRouterModelInfo[]
+  transcriptionModels: OpenRouterModelInfo[]
 }> {
   const headers: HeadersInit = apiKey?.trim() ? buildHeaders(apiKey) : {}
-  let res: Response
-  try {
-    res = await fetch(`${OPENROUTER_BASE_URL}/models`, { headers })
-  } catch (err) {
+
+  const [modelsResSettled, transcriptionResSettled] = await Promise.allSettled([
+    fetch(`${OPENROUTER_BASE_URL}/models`, { headers }),
+    fetch(`${OPENROUTER_BASE_URL}/audio/transcriptions/models`, { headers }),
+  ])
+
+  if (modelsResSettled.status === 'rejected') {
+    const err = modelsResSettled.reason
     logger.error('OpenRouter', '모델 카탈로그 네트워크 조회 실패', err)
     throw new OpenRouterError(
       `OpenRouter 모델 목록에 연결하지 못했습니다. (${err instanceof Error ? err.message : String(err)})`,
     )
   }
+
+  const res = modelsResSettled.value
   if (!res.ok) {
     logger.error('OpenRouter', `모델 카탈로그 HTTP ${res.status} 오류`)
     throw new OpenRouterError(`OpenRouter 모델 목록 조회 실패 (HTTP ${res.status})`, res.status)
@@ -415,17 +665,57 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<{
     return outMods.includes('text')
   })
 
-  const audioModels = allModels.filter((m) => {
-    const mods = m.architecture?.input_modalities ?? []
-    const modalityStr = (m.architecture?.modality ?? '').toLowerCase()
-    return (mods.includes('audio') || modalityStr.includes('audio')) && !m.id.includes('lyria')
-  })
+  const audioModels: OpenRouterModelInfo[] = allModels
+    .filter((m) => {
+      const mods = m.architecture?.input_modalities ?? []
+      const inputModalityPart = (m.architecture?.modality ?? '').toLowerCase().split('->')[0]
+      return (mods.includes('audio') || inputModalityPart.includes('audio')) && !m.id.includes('lyria')
+    })
+    .map((m) => ({ ...m, sttApi: 'chat' as const }))
 
-  logger.info('OpenRouter', `모델 카탈로그 동기화 완료 (전체 ${allModels.length}, 오디오 ${audioModels.length})`)
+  for (const m of audioModels) {
+    markModelAsChatAudio(m.id)
+  }
+
+  let transcriptionModels: OpenRouterModelInfo[] = []
+  if (transcriptionResSettled.status === 'fulfilled' && transcriptionResSettled.value.ok) {
+    try {
+      const tJson = (await transcriptionResSettled.value.json()) as {
+        data?: Array<{ id?: string; name?: string; created?: number }>
+      }
+      const rawTrans = Array.isArray(tJson.data) ? tJson.data : []
+      transcriptionModels = rawTrans
+        .filter(
+          (m): m is { id: string; name?: string; created?: number } =>
+            typeof m?.id === 'string' && !m.id.endsWith(':batch') && !m.id.startsWith('~'),
+        )
+        .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
+        .map((m) => ({
+          id: m.id,
+          name: m.name || m.id,
+          created: m.created,
+          sttApi: 'transcription' as const,
+        }))
+
+      for (const m of transcriptionModels) {
+        markModelAsTranscription(m.id)
+      }
+    } catch (err) {
+      logger.warn('OpenRouter', '전용 STT 모델 목록 파싱 실패 — 기본 목록 유지', err)
+    }
+  } else {
+    logger.warn('OpenRouter', '전용 STT 모델 카탈로그 조회 건너뜀 (네트워크 또는 HTTP 오류)')
+  }
+
+  logger.info(
+    'OpenRouter',
+    `모델 카탈로그 동기화 완료 (전체 ${allModels.length}, 멀티모달 오디오 ${audioModels.length}, 전용 STT ${transcriptionModels.length})`,
+  )
 
   return {
     allModels,
     audioModels,
+    transcriptionModels,
   }
 }
 
