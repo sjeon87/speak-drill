@@ -55,7 +55,7 @@ CRITICAL SCORING HONESTY:
 - All explanations, summaries, strengths, and action plans MUST be written in clear, practical Korean.
 - For each question, write an "upgradedAnswer" in natural spoken OPIc English targeted at ${params.targetGrade} level that preserves the candidate's own ideas/context (or provides a model answer if the candidate did not respond).
 
-Return ONLY a valid JSON object matching this exact schema:
+Return ONLY a valid RFC 8259 JSON object (no trailing commas; use single quotes '...' instead of unescaped double quotes inside string values) matching this exact schema:
 {
   "predictedGrade": "NL" | "NM" | "NH" | "IL" | "IM1" | "IM2" | "IM3" | "IH" | "AL",
   "gradeConfidence": "예: IH 상위권 (AL 진입까지 과거 시제 일관성 보완 필요)",
@@ -143,7 +143,7 @@ Guidelines:
 - Include 4 to 6 explicit "grammarCheckpoints" from the generated script covering our 5 focus categories ("tense", "articles", "prepositions", "countable", "singular_plural") so the learner sees WHY each tense, article, preposition, countable/uncountable noun, or singular/plural form is used!
 - Include 4 to 6 high-value OPIc spoken "keyExpressions" with Korean meanings and tips.
 
-Return ONLY a valid JSON object matching this exact schema:
+Return ONLY a valid RFC 8259 JSON object (no trailing commas; use single quotes '...' instead of unescaped double quotes inside string values) matching this exact schema:
 {
   "title": "스크립트 제목 (한국어, 간결하게)",
   "estimatedDurationSec": 75,
@@ -205,7 +205,7 @@ Evaluate the learner's spoken/typed response:
 - Also flag any other errors among the 5 core categories ("tense", "articles", "prepositions", "countable", "singular_plural").
 - Provide clear, encouraging, concise Korean feedback.
 
-Return ONLY valid JSON:
+Return ONLY valid RFC 8259 JSON (no trailing commas; use single quotes '...' instead of unescaped double quotes inside string values):
 {
   "isCorrect": true/false,
   "targetHit": true/false,
@@ -251,7 +251,7 @@ Difficulty: ${params.difficulty}
 Make every sentence realistic for OPIc topics (hobbies, travel, home, work, movies, gyms, cafes, role-plays, technology, weather, past memories).
 Each item MUST support all 3 practice formats (quick_quiz with 4 options, spoken_translate from Korean, and error_repair from a realistic Konglish/Korean-speaker mistake).
 
-Return ONLY valid JSON matching this schema:
+Return ONLY valid RFC 8259 JSON (no trailing commas; use single quotes '...' instead of unescaped double quotes inside string values) matching this schema:
 {
   "items": [
     {

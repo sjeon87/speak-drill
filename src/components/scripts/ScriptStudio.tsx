@@ -233,7 +233,8 @@ export const ScriptStudio: React.FC<ScriptStudioProps> = ({
         model: settings.llmModel,
         messages,
         temperature: 0.65,
-        maxTokens: 3000,
+        maxTokens: 6000,
+        reasoningEffort: 'low',
       })
 
       const sentences = Array.isArray(data.sentences) ? data.sentences : []

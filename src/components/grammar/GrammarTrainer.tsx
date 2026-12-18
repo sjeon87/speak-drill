@@ -320,7 +320,8 @@ export const GrammarTrainer: React.FC<GrammarTrainerProps> = ({
           model: settings.llmModel,
           messages,
           temperature: 0.15,
-          maxTokens: 900,
+          maxTokens: 2500,
+          reasoningEffort: 'low',
         })
         result = {
           ...aiRes,
@@ -373,8 +374,9 @@ export const GrammarTrainer: React.FC<GrammarTrainerProps> = ({
         apiKey: settings.openRouterApiKey,
         model: settings.llmModel,
         messages,
-        temperature: 0.7,
-        maxTokens: 3200,
+        temperature: 0.6,
+        maxTokens: 8192,
+        reasoningEffort: 'low',
       })
 
       const generated: GrammarDrillItem[] = (res.items ?? []).map((it, i) => ({

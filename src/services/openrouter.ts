@@ -152,14 +152,39 @@ function parseApiError(status: number, bodyText: string): OpenRouterError {
   )
 }
 
-export async function openRouterChat(params: {
+export type ReasoningEffort = 'low' | 'medium' | 'high'
+
+interface ChatUsageMeta {
+  promptTokens?: number
+  completionTokens?: number
+  reasoningTokens?: number
+  totalTokens?: number
+}
+
+interface ChatCompletionMetaResult {
+  text: string
+  finishReason?: string
+  usage?: ChatUsageMeta
+}
+
+function isTranscriptionEndpointText(text: string): boolean {
+  const lower = text.toLowerCase()
+  return (
+    lower.includes('/audio/transcriptions') ||
+    lower.includes('audio/transcriptions') ||
+    lower.includes('is a transcription model')
+  )
+}
+
+async function openRouterChatInternal(params: {
   apiKey: string
   model: string
   messages: ChatMessage[]
   temperature?: number
   maxTokens?: number
   jsonMode?: boolean
-}): Promise<string> {
+  reasoningEffort?: ReasoningEffort
+}): Promise<ChatCompletionMetaResult> {
   if (!params.apiKey || !params.apiKey.trim()) {
     logger.warn('OpenRouter', 'API 키가 비어 있어 요청을 중단했습니다.', { model: params.model })
     throw new OpenRouterError('OpenRouter API 키가 설정되지 않았습니다. [설정] 메뉴에서 BYOK 키를 입력해 주세요.')
@@ -180,6 +205,40 @@ export async function openRouterChat(params: {
   }
   if (params.jsonMode) {
     body.response_format = { type: 'json_object' }
+  }
+  if (params.reasoningEffort) {
+    body.reasoning = { effort: params.reasoningEffort }
+  }
+
+  const parseSuccessResponse = async (response: Response, retried: boolean): Promise<ChatCompletionMetaResult> => {
+    const data = await response.json()
+    const output = extractAssistantText(data)
+    const finishReason = extractFinishReason(data)
+    const usage = extractUsageMeta(data)
+    const logPayload = {
+      model: params.model,
+      hasAudio,
+      jsonMode: Boolean(params.jsonMode),
+      finishReason,
+      elapsedMs: Date.now() - startedAt,
+      outputChars: output.length,
+      ...(usage?.completionTokens !== undefined ? { completionTokens: usage.completionTokens } : {}),
+      ...(usage?.reasoningTokens !== undefined ? { reasoningTokens: usage.reasoningTokens } : {}),
+      ...(retried ? { retried: true } : {}),
+    }
+
+    if (!output) {
+      logger.warn('OpenRouter', `응답 본문이 비어 있습니다 (${params.model})`, logPayload)
+    } else if (finishReason === 'length') {
+      logger.warn('OpenRouter', `응답이 토큰 한도(length)에 도달했습니다 (${params.model})`, logPayload)
+    } else {
+      logger.info(
+        'OpenRouter',
+        `${retried ? '재시도 ' : ''}응답 성공 (${params.model})`,
+        logPayload,
+      )
+    }
+    return { text: output, finishReason, usage }
   }
 
   let res: Response
@@ -206,49 +265,58 @@ export async function openRouterChat(params: {
 
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    // Some models don't support response_format: json_object — retry once without jsonMode if 400
-    if (res.status === 400 && params.jsonMode) {
-      logger.warn('OpenRouter', `HTTP 400 발생으로 json_object 모드 제외 후 재시도 (${params.model})`, {
-        model: params.model,
-        status: res.status,
-        bodySnippet: text.slice(0, 400),
-      })
-      delete body.response_format
-      let retry: Response
-      try {
-        retry = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
-          method: 'POST',
-          headers: buildHeaders(params.apiKey),
-          body: JSON.stringify(body),
-        })
-      } catch (err) {
-        logger.error('OpenRouter', `재시도 네트워크 요청 실패 (${params.model})`, {
-          model: params.model,
-          elapsedMs: Date.now() - startedAt,
-          error: err,
-        })
-        throw new OpenRouterError(
-          `OpenRouter 재시도 연결 실패: ${err instanceof Error ? err.message : String(err)}`,
-        )
+    const hasOptionalParams = Boolean(body.response_format || body.reasoning)
+    // Some models don't support response_format: json_object or reasoning — retry once without unsupported optional params
+    if (res.status === 400 && hasOptionalParams && !isTranscriptionEndpointText(text)) {
+      const lower = text.toLowerCase()
+      const mentionsReasoning = lower.includes('reasoning')
+      const mentionsResponseFormat = lower.includes('response_format') || lower.includes('json_object')
+      const stripped: string[] = []
+
+      if (body.reasoning && (mentionsReasoning || !body.response_format || !mentionsResponseFormat)) {
+        delete body.reasoning
+        stripped.push('reasoning')
       }
-      if (retry.ok) {
-        const data = await retry.json()
-        const output = extractAssistantText(data)
-        logger.info('OpenRouter', `재시도 응답 성공 (${params.model})`, {
-          model: params.model,
-          elapsedMs: Date.now() - startedAt,
-          outputChars: output.length,
-        })
-        return output
+      if (body.response_format && (mentionsResponseFormat || !mentionsReasoning)) {
+        delete body.response_format
+        stripped.push('response_format')
       }
-      const retryText = await retry.text().catch(() => '')
-      logger.error('OpenRouter', `재시도 HTTP ${retry.status} 오류 (${params.model})`, {
-        model: params.model,
-        status: retry.status,
-        elapsedMs: Date.now() - startedAt,
-        bodySnippet: retryText.slice(0, 500),
-      })
-      throw parseApiError(retry.status, retryText)
+
+      if (stripped.length > 0) {
+        logger.warn('OpenRouter', `HTTP 400 발생으로 옵션(${stripped.join(', ')}) 제외 후 재시도 (${params.model})`, {
+          model: params.model,
+          status: res.status,
+          bodySnippet: text.slice(0, 400),
+        })
+        let retry: Response
+        try {
+          retry = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
+            method: 'POST',
+            headers: buildHeaders(params.apiKey),
+            body: JSON.stringify(body),
+          })
+        } catch (err) {
+          logger.error('OpenRouter', `재시도 네트워크 요청 실패 (${params.model})`, {
+            model: params.model,
+            elapsedMs: Date.now() - startedAt,
+            error: err,
+          })
+          throw new OpenRouterError(
+            `OpenRouter 재시도 연결 실패: ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+        if (retry.ok) {
+          return parseSuccessResponse(retry, true)
+        }
+        const retryText = await retry.text().catch(() => '')
+        logger.error('OpenRouter', `재시도 HTTP ${retry.status} 오류 (${params.model})`, {
+          model: params.model,
+          status: retry.status,
+          elapsedMs: Date.now() - startedAt,
+          bodySnippet: retryText.slice(0, 500),
+        })
+        throw parseApiError(retry.status, retryText)
+      }
     }
     logger.error('OpenRouter', `HTTP ${res.status} 오류 (${params.model})`, {
       model: params.model,
@@ -261,24 +329,54 @@ export async function openRouterChat(params: {
     throw parseApiError(res.status, text)
   }
 
-  const data = await res.json()
-  const output = extractAssistantText(data)
-  if (!output) {
-    logger.warn('OpenRouter', `응답 본문이 비어 있습니다 (${params.model})`, {
-      model: params.model,
-      hasAudio,
-      elapsedMs: Date.now() - startedAt,
-    })
-  } else {
-    logger.info('OpenRouter', `응답 성공 (${params.model})`, {
-      model: params.model,
-      hasAudio,
-      jsonMode: Boolean(params.jsonMode),
-      elapsedMs: Date.now() - startedAt,
-      outputChars: output.length,
-    })
+  return parseSuccessResponse(res, false)
+}
+
+export async function openRouterChat(params: {
+  apiKey: string
+  model: string
+  messages: ChatMessage[]
+  temperature?: number
+  maxTokens?: number
+  jsonMode?: boolean
+  reasoningEffort?: ReasoningEffort
+}): Promise<string> {
+  const result = await openRouterChatInternal(params)
+  return result.text
+}
+
+function extractFinishReason(data: unknown): string | undefined {
+  const d = data as {
+    choices?: Array<{
+      finish_reason?: string | null
+    }>
   }
-  return output
+  const reason = d?.choices?.[0]?.finish_reason
+  return typeof reason === 'string' && reason ? reason : undefined
+}
+
+function extractUsageMeta(data: unknown): ChatUsageMeta | undefined {
+  const d = data as {
+    usage?: {
+      prompt_tokens?: number
+      completion_tokens?: number
+      total_tokens?: number
+      completion_tokens_details?: {
+        reasoning_tokens?: number
+      }
+    }
+  }
+  const u = d?.usage
+  if (!u || typeof u !== 'object') return undefined
+  return {
+    promptTokens: typeof u.prompt_tokens === 'number' ? u.prompt_tokens : undefined,
+    completionTokens: typeof u.completion_tokens === 'number' ? u.completion_tokens : undefined,
+    reasoningTokens:
+      typeof u.completion_tokens_details?.reasoning_tokens === 'number'
+        ? u.completion_tokens_details.reasoning_tokens
+        : undefined,
+    totalTokens: typeof u.total_tokens === 'number' ? u.total_tokens : undefined,
+  }
 }
 
 function extractAssistantText(data: unknown): string {
@@ -300,50 +398,134 @@ function extractAssistantText(data: unknown): string {
   return ''
 }
 
-export function extractJsonFromText<T>(raw: string): T {
-  const trimmed = raw.trim()
-  // 1. Direct parse
+/**
+ * Light structural sanitizer for LLM-produced JSON:
+ * - Escapes raw control characters (\n, \r, \t) accidentally placed inside string literals
+ * - Removes trailing commas before `}` or `]` outside strings
+ */
+function sanitizeRelaxedJson(input: string): string {
+  let out = ''
+  let inString = false
+  let escaped = false
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (inString) {
+      if (escaped) {
+        out += ch
+        escaped = false
+      } else if (ch === '\\') {
+        out += ch
+        escaped = true
+      } else if (ch === '"') {
+        out += ch
+        inString = false
+      } else if (ch === '\n') {
+        out += '\\n'
+      } else if (ch === '\r') {
+        out += '\\r'
+      } else if (ch === '\t') {
+        out += '\\t'
+      } else {
+        out += ch
+      }
+      continue
+    }
+
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+
+    if (ch === ',') {
+      // Look ahead past whitespace to see if this comma precedes `}` or `]`
+      let j = i + 1
+      while (j < input.length && /\s/.test(input[j])) j++
+      if (j < input.length && (input[j] === '}' || input[j] === ']')) {
+        continue
+      }
+    }
+
+    out += ch
+  }
+
+  return out
+}
+
+function tryParseJsonCandidate<T>(candidate: string): { ok: true; value: T } | { ok: false; error: unknown } {
   try {
-    return JSON.parse(trimmed) as T
-  } catch {
-    // continue
+    return { ok: true, value: JSON.parse(candidate) as T }
+  } catch (strictErr) {
+    try {
+      const repaired = sanitizeRelaxedJson(candidate)
+      if (repaired !== candidate) {
+        return { ok: true, value: JSON.parse(repaired) as T }
+      }
+    } catch {
+      // fall through and report original parse error
+    }
+    return { ok: false, error: strictErr }
+  }
+}
+
+export function extractJsonFromText<T>(
+  raw: string,
+  meta?: { model?: string; finishReason?: string; silent?: boolean },
+): T {
+  // Strip leaked <think>...</think> blocks if an upstream reasoning provider embedded them in content
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+  const trimmed = withoutThink || raw.trim()
+  let lastError: unknown = null
+
+  // 1. Direct parse
+  if (trimmed) {
+    const direct = tryParseJsonCandidate<T>(trimmed)
+    if (direct.ok) return direct.value
+    lastError = direct.error
   }
 
   // 2. Markdown code fence ```json ... ```
   const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
   if (fenceMatch) {
-    try {
-      return JSON.parse(fenceMatch[1].trim()) as T
-    } catch {
-      // continue
-    }
+    const fenced = tryParseJsonCandidate<T>(fenceMatch[1].trim())
+    if (fenced.ok) return fenced.value
+    lastError = fenced.error
   }
 
   // 3. First outermost { ... } or [ ... ]
   const firstObj = trimmed.indexOf('{')
   const lastObj = trimmed.lastIndexOf('}')
   if (firstObj !== -1 && lastObj > firstObj) {
-    try {
-      return JSON.parse(trimmed.slice(firstObj, lastObj + 1)) as T
-    } catch {
-      // continue
-    }
+    const slicedObj = tryParseJsonCandidate<T>(trimmed.slice(firstObj, lastObj + 1))
+    if (slicedObj.ok) return slicedObj.value
+    lastError = slicedObj.error
   }
 
   const firstArr = trimmed.indexOf('[')
   const lastArr = trimmed.lastIndexOf(']')
   if (firstArr !== -1 && lastArr > firstArr) {
-    try {
-      return JSON.parse(trimmed.slice(firstArr, lastArr + 1)) as T
-    } catch {
-      // continue
-    }
+    const slicedArr = tryParseJsonCandidate<T>(trimmed.slice(firstArr, lastArr + 1))
+    if (slicedArr.ok) return slicedArr.value
+    lastError = slicedArr.error
   }
 
-  logger.error('OpenRouter', 'AI 응답 JSON 파싱 실패', {
-    rawLength: trimmed.length,
-    rawPreview: trimmed.slice(0, 500),
-  })
+  if (!meta?.silent) {
+    logger.error('OpenRouter', 'AI 응답 JSON 파싱 실패', {
+      model: meta?.model,
+      finishReason: meta?.finishReason,
+      rawLength: trimmed.length,
+      parseError: lastError instanceof Error ? lastError.message : String(lastError ?? ''),
+      rawPreview: trimmed.slice(0, 500),
+      rawTail: trimmed.length > 500 ? trimmed.slice(-400) : undefined,
+    })
+  }
+
+  if (meta?.finishReason === 'length') {
+    throw new Error(
+      'AI 응답이 최대 출력 토큰 한도에 도달해 중간에 잘렸습니다. 다시 시도하거나 설정에서 다른 LLM 모델을 선택해 주세요.',
+    )
+  }
   throw new Error('AI 응답을 JSON으로 파싱하지 못했습니다. 다시 시도해 주세요.')
 }
 
@@ -353,12 +535,62 @@ export async function openRouterChatJson<T>(params: {
   messages: ChatMessage[]
   temperature?: number
   maxTokens?: number
+  reasoningEffort?: ReasoningEffort
 }): Promise<T> {
-  const text = await openRouterChat({
+  const first = await openRouterChatInternal({
     ...params,
     jsonMode: true,
   })
-  return extractJsonFromText<T>(text)
+
+  try {
+    return extractJsonFromText<T>(first.text, {
+      model: params.model,
+      finishReason: first.finishReason,
+      silent: true,
+    })
+  } catch (firstErr) {
+    const wasTruncatedOrEmpty = first.finishReason === 'length' || !first.text.trim()
+    const expandedTokens = Math.max((params.maxTokens ?? 4096) * 2, 12000)
+
+    logger.warn(
+      'OpenRouter',
+      wasTruncatedOrEmpty
+        ? `JSON 응답이 ${first.finishReason === 'length' ? '토큰 한도(length)로 잘림' : '비어 있음'} — max_tokens(${expandedTokens}) 확대·저추론으로 1회 재시도 (${params.model})`
+        : `JSON 파싱 오류 발생 — strict JSON 재요청 1회 재시도 (${params.model})`,
+      {
+        model: params.model,
+        finishReason: first.finishReason,
+        rawLength: first.text.length,
+        rawTail: first.text.slice(-300),
+        firstError: firstErr instanceof Error ? firstErr.message : String(firstErr),
+      },
+    )
+
+    const retryMessages: ChatMessage[] = wasTruncatedOrEmpty
+      ? params.messages
+      : [
+          ...params.messages,
+          {
+            role: 'user',
+            content:
+              'Your previous output could not be parsed as strict JSON. Return ONLY one complete, valid RFC 8259 JSON object matching the exact requested schema. Do not include markdown fences, comments, trailing commas, or unescaped double quotes inside string values.',
+          },
+        ]
+
+    const retry = await openRouterChatInternal({
+      ...params,
+      messages: retryMessages,
+      jsonMode: true,
+      maxTokens: wasTruncatedOrEmpty ? expandedTokens : Math.max(params.maxTokens ?? 4096, 8192),
+      temperature: wasTruncatedOrEmpty ? params.temperature : Math.min(params.temperature ?? 0.3, 0.2),
+      reasoningEffort: 'low',
+    })
+
+    return extractJsonFromText<T>(retry.text, {
+      model: params.model,
+      finishReason: retry.finishReason,
+    })
+  }
 }
 
 function isUseTranscriptionsEndpointError(err: unknown): boolean {
@@ -532,7 +764,8 @@ async function transcribeViaChatEndpoint(params: {
     apiKey: params.apiKey,
     model: params.sttModel,
     temperature: 0,
-    maxTokens: 1500,
+    maxTokens: 4096,
+    reasoningEffort: 'low',
     messages: [
       {
         role: 'user',
@@ -728,7 +961,8 @@ export async function testOpenRouterKey(settings: Pick<AppSettings, 'openRouterA
       apiKey: settings.openRouterApiKey,
       model: settings.llmModel,
       temperature: 0,
-      maxTokens: 32,
+      maxTokens: 256,
+      reasoningEffort: 'low',
       messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
     })
     return {

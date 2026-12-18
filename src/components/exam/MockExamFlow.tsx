@@ -261,7 +261,7 @@ export const MockExamFlow: React.FC<MockExamFlowProps> = ({
         model: settings.llmModel,
         messages,
         temperature: 0.2,
-        maxTokens: 6000,
+        maxTokens: 16384,
       })
 
       // Normalize & merge per-question evaluations with metadata and tally 5 grammar categories
